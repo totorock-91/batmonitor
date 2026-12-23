@@ -1271,8 +1271,8 @@ trace.
 (dans `dist/` par défaut ; nommé par la version depuis 2.3.1).
 
 - Le contenu est nommé un par un : `install.sh`, `uninstall.sh`,
-  `package.sh`, `README.md`, `docs/`, `src/`, `tests/`. Ni `__pycache__`, ni
-  `.pyc`, ni fichiers cachés, ni état.
+  `package.sh`, `README.md`, `LICENSE`, `docs/`, `src/`, `tests/`. Ni
+  `__pycache__`, ni `.pyc`, ni fichiers cachés, ni état.
 - Le zip est écrit par `zipfile` de Python : entrées triées, une seule date,
   modes unix gardés, scripts forcés exécutables.
 - Avant de donner une archive, l'essayer :
@@ -1323,3 +1323,7 @@ coup.
 | 1.0.1 | 2026-09-28 | Lignes de sous-agents et de shells. Tokens des sous-agents. Notifications. `/usage` de Claude Code repris. Icône et chauve-souris. `SIGTERM` propre. −20 à −25 % de processeur. `install_test.sh`. |
 | 1.0.0 | 2026-09-22 | Première archive : une fenêtre pour la machine, l'ancrage sous la Konsole, l'entrée de menu, l'indépendance vis-à-vis du projet dont vient le dessin, la portabilité Ubuntu, le back-off du quota. |
 
+## Licence
+
+MIT, voir `LICENSE`. L'image de la chauve-souris (`src/icons/`) n'en fait pas
+partie.

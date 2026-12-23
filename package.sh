@@ -4,8 +4,8 @@
 #
 # The repository is public, so a git clone is the usual way in; this is for a
 # machine without git, or for a single file to hand over. The archive holds the
-# sources, the installer, the tests and README.md with its pictures, and nothing
-# of the machine it was built on - no __pycache__, no previous dist/, no
+# sources, the installer, the tests, the licence and README.md with its pictures,
+# and nothing of the machine it was built on - no __pycache__, no previous dist/, no
 # CLAUDE.local.md, and none of the runtime state, which lives in ~/.local/state
 # and was never in here to begin with.
 #
@@ -41,7 +41,7 @@ NAME="batmonitor-$VERSION"
 # What a working copy is made of. Named one by one rather than "everything
 # except": a file added here in a year should have to be thought about before
 # it ships, and a stray note or capture should not travel by default.
-FILES=(install.sh uninstall.sh package.sh README.md docs src tests)
+FILES=(install.sh uninstall.sh package.sh README.md LICENSE docs src tests)
 for item in "${FILES[@]}"; do
     [ -e "$SRC/$item" ] || { echo "package: missing $item" >&2; exit 1; }
 done
