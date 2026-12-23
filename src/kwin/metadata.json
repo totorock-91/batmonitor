@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Id": "batmonitor",
+        "Name": "Batmonitor",
+        "Description": "Keeps a batmonitor window pinned under the konsole that opened it",
+        "Authors": [{ "Name": "totorock" }],
+        "Icon": "preferences-system-windows-script-test",
+        "License": "MIT",
+        "Version": "1.0",
+        "EnabledByDefault": true
+    },
+    "X-Plasma-API": "javascript"
+}

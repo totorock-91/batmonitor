@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Open a batmonitor under the konsole this was run from, and return at once.
+
+Meant as a Claude Code SessionStart hook. Claude inherits KONSOLE_DBUS_* from
+the shell konsole started it in, so this knows which terminal asked rather
+than having to guess; run anywhere else - an editor, a pipe, a cloud session -
+it finds none of that and does nothing at all.
+
+The konsole is named to the KWin script by its pid, walked up from this
+process: hook, claude, shell, konsole. KONSOLE_DBUS_SERVICE says *that* there
+is a konsole but not which - it is a bus connection name (":1.853"), and the
+pid is not in it.
+
+The pairing used to go through the window title, which is the other thing a
+KWin script can read: that worked, and it meant writing in somebody's title
+bar and putting it back afterwards - and putting it back is what does not
+work, because konsole re-expands "%d : %n" when it rebuilds a title and not
+when it is handed one.
+
+One window for the machine, not one per konsole and not one per session: the
+box lists every claude running anywhere, so a second copy of it would be the
+same figures drawn twice. The first konsole to start claude opens it and is
+shortened to make room; every konsole after that finds the claim taken and
+does nothing.
+
+That window outlives the konsole that opened it. Nothing hands it on to
+another terminal - it simply stays where it is, still listing the sessions
+that are left, which is the cheap half of the choice: re-anchoring would mean
+teaching the KWin script to re-pair a box whose title no longer carries a pid.
+
+`--free` opens one with no konsole at all: the application-menu entry runs
+this, so the box can be up *before* the first claude rather than arriving with
+it. Everything else is the same path - the same claim, so the hook that fires
+minutes later finds it taken and adds no second window, which is the whole
+point of there being a claim. The box carries no pid in its title, so the KWin
+script never pairs it and it stays wherever it is put.
+
+The hook opens the window only while its tick says so - "☑ open with
+claude", at the right-hand end of its bottom border (2.9.0). Untick it and
+the next claude sessions start without it; `--free` opens it all the same.
+
+And only for a claude that starts (2.9.2). SessionStart also fires inside a
+claude already running - on /clear and on every compaction, automatic ones
+included - and a window closed by hand came back with them: four of the
+fifteen compactions in this machine's transcripts were followed by a window
+opening within the second.
+"""
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.join(HERE, "batmonitor")
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME")
+                         or os.path.expanduser("~/.local/state"), "batmonitor")
+# The claims live where a reboot clears them. Without XDG_RUNTIME_DIR - a
+# session that did not come through pam_systemd - they go in a directory of
+# their own under the state, and never in the state directory itself: until
+# 2026-09-22 the fallback *was* the state directory, and live_claims below
+# deletes every file in RUN_DIR it cannot read a live pid from - which there
+# meant the quota cache, the scan, the zoom and the log.
+RUN_DIR = (os.path.join(os.environ["XDG_RUNTIME_DIR"], "batmonitor")
+           if os.environ.get("XDG_RUNTIME_DIR") else os.path.join(STATE_DIR, "run"))
+# Where the window's own output goes. It writes nothing when all is well, so
+# anything in here is a fault - and it used to go to /dev/null, which meant a
+# window that came up wrong left the same trace as one that came up right.
+# Beside the rest of the state, wherever XDG_STATE_HOME puts it: frame.py
+# follows that variable, and a log that did not would be a second place to look.
+LOG = os.path.join(STATE_DIR, "window.log")
+# Past this the log is set aside as window.log.1 when the next window opens,
+# replacing the one before. It is appended to by every window and every
+# refused refresh, and nothing else ever shortens it; a quarter of a megabyte
+# is weeks of starts and refusals, and more than anyone reads back.
+LOG_MAX = 256 * 1024
+# The window's own state, where the tick in its bottom border is kept
+# (bin/batmonitor, ZOOM_PATH): `open_with_claude` false, and the hook opens
+# nothing (2.9.0, asked for).
+WINDOW_STATE = os.path.join(STATE_DIR, "window.json")
+
+
+def opens_with_claude():
+    """Whether the window is wanted with every claude session - the tick in
+    its bottom border. Yes unless window.json says no: a file missing or
+    unreadable is the default, which is what this hook always did."""
+    try:
+        with open(WINDOW_STATE) as fh:
+            return json.load(fh).get("open_with_claude") is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+# What fired the hook, as Claude Code 2.1.330 says it in the `source` of the
+# JSON it writes on a SessionStart hook's stdin: "startup", "resume",
+# "clear", "compact" or "fork". These two are a claude already running - see
+# the docstring - and open nothing. A resume or a fork is most often a claude
+# started in a terminal (`claude --continue`), so it opens as a start does.
+NOT_A_START = ("clear", "compact")
+# How long the hook's input is waited for. Claude Code writes it and closes
+# the pipe before the hook has started; this is only for whatever runs the
+# opener with a stdin that never closes.
+HOOK_WAIT = 0.5
+
+
+def hook_source(fd=0, wait=HOOK_WAIT):
+    """The hook's `source`, or "" for none to be had: a terminal (read
+    nothing, it would wait for a person), /dev/null, a pipe that says
+    nothing within `wait`, or anything that is not that JSON. "" opens,
+    which is what the hook did before it read its input."""
+    import select
+    import time
+    try:
+        if os.isatty(fd):
+            return ""
+        data = b""
+        deadline = time.monotonic() + wait
+        while len(data) < 1 << 20:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                break
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+        doc = json.loads(data.decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        return ""
+    source = doc.get("source") if isinstance(doc, dict) else None
+    return source if isinstance(source, str) else ""
+
+
+def konsole_pid():
+    """The pid of the konsole this process is running inside, or 0.
+
+    Read before anything forks, because a detached child has lost the chain.
+    The comm field is in brackets and may itself contain a space, so it is cut
+    from the last bracket rather than split on whitespace.
+    """
+    pid = os.getpid()
+    for _ in range(12):                          # hook, claude, shell, konsole
+        try:
+            with open("/proc/%d/stat" % pid) as fh:
+                stat = fh.read()
+            comm = stat[stat.index("(") + 1:stat.rindex(")")]
+            parent = int(stat[stat.rindex(")") + 2:].split()[1])
+        except (OSError, ValueError):
+            return 0
+        if comm == "konsole":
+            return pid
+        if parent <= 1:
+            return 0
+        pid = parent
+    return 0
+
+
+# The one claim. It used to be a hash of the konsole's bus connection, one
+# file per terminal; the name is fixed now that there is one window for all of
+# them. Any *other* file in here is a claim written by the older scheme, and
+# live_claims counts it rather than ignoring it, so an upgrade does not open a
+# second window beside the one already up.
+CLAIM = "window.pid"
+# What a live claim's pid runs: the window, or this opener in the moment
+# before the window's pid replaces its own. Both are started as
+# `python3 <path>`, so the name is the first or second argument.
+OURS = (b"batmonitor", b"batmonitor-open")
+
+
+def live_claims():
+    """Drop the claims whose window is gone, and count what is left.
+
+    A pid file rather than a scan of the process table: two claudes starting
+    in the same second would both find the table empty and both open a window.
+
+    Every file in the directory is read, not just ours: a claim left by the
+    per-konsole scheme still names a running window, and that window is the
+    one this would otherwise duplicate.
+    """
+    live = 0
+    for name in os.listdir(RUN_DIR):
+        if name.startswith("."):
+            continue                             # a claim being written: see main
+        path = os.path.join(RUN_DIR, name)
+        try:
+            with open(path) as fh:
+                pid = int(fh.read().strip())
+            # Alive *and* still ours. A pid is reused by whatever starts next,
+            # and a claim that outlived its window - the fallback directory
+            # survives a reboot - would otherwise keep every window from
+            # opening for as long as some unrelated process held that number.
+            #
+            # Ours by the program run, not by the word anywhere in the command
+            # line: until 2026-10-01 a shell, an editor or a grep with this
+            # project's directory in its arguments passed for a window.
+            with open("/proc/%d/cmdline" % pid, "rb") as fh:
+                argv = fh.read().split(b"\0")
+            if not any(os.path.basename(a) in OURS for a in argv[:2]):
+                raise ValueError("pid %d reused" % pid)
+            live += 1
+        except (OSError, ValueError):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass                             # another hook got there first
+    return live
+
+
+def take_claim():
+    """Create the claim, or None if another hook has just taken it.
+
+    O_EXCL settles the race that the count above cannot: two konsoles opened
+    together both see nothing alive, and exactly one of them creates the file.
+    Our own pid goes in straight away and is replaced by the window's once
+    there is one - a file left empty for even a moment would read as stale to
+    the next hook through, and be swept.
+    """
+    path = os.path.join(RUN_DIR, CLAIM)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except OSError:
+        return None                              # taken, or unwritable
+    try:
+        os.write(fd, str(os.getpid()).encode())
+    finally:
+        os.close(fd)
+    return path
+
+
+def main():
+    # Asked for by hand - the menu entry, or a terminal - rather than by the
+    # hook. No konsole is looked for and none is shortened; the window opens
+    # where the compositor puts it and is moved by hand from there.
+    free = "--free" in sys.argv[1:]
+    # The tick taken off, the hook opens nothing. Asked for by hand it still
+    # does - the menu entry is how the window is had then - and `--always`
+    # is install.sh putting back an anchored window it closed to reload KWin.
+    if not free and "--always" not in sys.argv[1:] and not opens_with_claude():
+        return
+    # A /clear or a compaction inside a claude already running (2.9.2): the
+    # window comes with a claude that starts, and was closed by hand if it is
+    # not up by now. Read only for the hook - by hand there is no such input.
+    if not free and "--always" not in sys.argv[1:] and hook_source() in NOT_A_START:
+        return
+    pid = 0
+    if not free:
+        service = os.environ.get("KONSOLE_DBUS_SERVICE")
+        session = os.environ.get("KONSOLE_DBUS_SESSION")
+        if not (service and session):
+            return                               # not a konsole: nothing to do
+        pid = konsole_pid()
+        if not pid:
+            return                               # no konsole to pin under
+    os.makedirs(RUN_DIR, exist_ok=True)
+    if live_claims():
+        # One is up already, so there is nothing to add - a second copy would
+        # draw the same figures. Said out loud for `--free`, because somebody
+        # just clicked something and silence is the one answer a menu entry
+        # must not give; the hook stays quiet, as it always has.
+        if free:
+            sys.stderr.write("batmonitor: a window is already open\n")
+        return
+    claim = take_claim()
+    if claim is None:
+        return                                   # another hook won the race
+
+    # No fork. There was one, "a hook that waits is a claude that waits" -
+    # but the window is started in a session of its own below, and Popen
+    # returns as soon as it has been started, so there is nothing to wait
+    # for. What the fork did cost: the parent returned with its own pid in
+    # the claim and exited, and until the forked child wrote the window's pid
+    # a second hook read a dead pid, swept the claim and opened a second
+    # window (found in review, 2026-09-28).
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    try:
+        if os.path.getsize(LOG) > LOG_MAX:
+            os.replace(LOG, LOG + ".1")
+    except OSError:
+        pass                                     # no log yet
+    try:
+        log = open(LOG, "a")
+    except OSError:
+        log = subprocess.DEVNULL
+    # No --anchor when there is no konsole: the title stays the plain name, so
+    # the KWin script never sees a pid to pair it by and leaves it alone.
+    args = [sys.executable, APP] + (["--anchor=%d" % pid] if pid else [])
+    # stdin too: the hook's is the pipe Claude Code wrote its JSON into, and a
+    # window open for days has no business holding the other end of it.
+    child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+    # Replaced rather than rewritten, so a hook reading it at that moment
+    # finds one pid or the other - never an empty file, which reads as stale.
+    # A hidden name, which live_claims steps over: under a visible one a hook
+    # reading it before it was written swept it as stale, and the replace
+    # below then failed, leaving this opener's soon-dead pid as the claim.
+    tmp = os.path.join(RUN_DIR, ".%s.%d" % (CLAIM, os.getpid()))
+    with open(tmp, "w") as fh:
+        fh.write(str(child.pid))
+    os.replace(tmp, claim)
+
+
+main()

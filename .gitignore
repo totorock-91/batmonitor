@@ -1,0 +1,8 @@
+# Built by package.sh.
+dist/
+
+__pycache__/
+*.pyc
+
+# Notes about one machine and one account: read by Claude Code, never published.
+CLAUDE.local.md

@@ -1,0 +1,34 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Batmonitor
+GenericName=Claude Code usage
+Comment=Claude Code usage and the machine, in one window
+# @BIN@ is replaced by install.sh with the absolute path. A launcher is not a
+# login shell and has no reason to carry ~/.local/bin on PATH, so a bare name
+# here is an entry that works on the machine it was written on and nowhere
+# else.
+#
+# --free rather than the window itself: it takes the same claim the SessionStart
+# hook takes, so opening the box from the menu means the first claude that
+# starts afterwards finds one already up and adds no second copy.
+Exec=@BIN@/batmonitor-open --free
+# Installed by install.sh into ~/.local/share/icons/hicolor, from
+# src/icons. Named after the application id, like this file.
+Icon=org.totorock.batmonitor
+Terminal=false
+Categories=System;Monitor;
+Keywords=claude;usage;quota;monitor;gpu;cpu;ram;
+# The launcher forks and exits at once, so there is no process for the
+# compositor to watch: left on, the cursor spins for twenty-five seconds and
+# then Plasma decides the application failed to start.
+StartupNotify=false
+X-KDE-StartupNotify=false
+# This file is named org.totorock.batmonitor.desktop, and that name is what
+# ties the window to it: on Wayland KWin takes the GTK application id as the
+# window's desktopFileName (probe, 2026-09-28) and looks for the entry by
+# that name, for the icon in the title bar and on the taskbar. Installed as
+# batmonitor.desktop, it matched nothing and the window wore the default
+# icon. StartupWMClass says the same thing again, for X11.
+StartupWMClass=org.totorock.batmonitor
+SingleMainWindow=true

@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Hand the window the session and week figures Claude Code already has.
+
+Installed as Claude Code's `statusLine` command. Claude Code runs it after
+every response and passes a JSON document on stdin; since 2.1.x that
+document carries `rate_limits` - the five-hour and seven-day percentages it
+read from the rate-limit headers of its own API response. That is the figure
+/usage shows, current to the last reply, and it costs no request to the
+`/usage` endpoint, which is the one thing this project is short of (see
+QUOTA_TTL in claude_usage.py).
+
+So this writes those two windows to claude-live.json beside the window's
+quota cache, and the window takes the figures on its next frame
+(claude_usage._adopt_live). It also writes each session's context window
+size, which is what turns the context a session carries into the share of it
+Claude Code reports (see context()).
+
+What it prints is that share, and only it: "context 9%" under the prompt
+(see line()). It printed nothing until 2.3.0.
+
+Never fails loudly. Whatever goes wrong - no rate_limits yet (before the
+first reply, or an account that is not a subscription), a disk that refuses
+the write - it exits 0 with nothing written, and the window keeps asking the
+endpoint the way it did before this existed. The line is printed before
+anything is written, so a write that fails does not take it along.
+"""
+
+import json
+import os
+import sys
+import time
+
+STATE_HOME = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+LIVE_PATH = os.path.join(STATE_HOME, "batmonitor", "claude-live.json")
+CONTEXT_DIR = os.path.join(STATE_HOME, "batmonitor", "context")
+
+
+def window(block):
+    """{"used_percentage": 40, "resets_at": 1790764800} -> the quota's shape."""
+    if not isinstance(block, dict):
+        return None
+    percent = block.get("used_percentage")
+    if not isinstance(percent, (int, float)) or isinstance(percent, bool):
+        return None
+    resets = block.get("resets_at")
+    return {"percent": percent,
+            "resets_at": float(resets) if isinstance(resets, (int, float)) else None}
+
+
+def write(path, doc):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w") as fh:
+            fh.write(json.dumps(doc, separators=(",", ":")))
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def context(doc):
+    """This session's context window, to CONTEXT_DIR/<session id>.json.
+
+    The window already counts the tokens a session carries - from the
+    transcript, the same three counts Claude Code adds up - and what it cannot
+    know is what they are a share of: the model's context window, 200k or a
+    million, which nothing on disk says. Claude Code states it here, per
+    session, so the window can draw the share Claude Code itself computes:
+    round(context / size * 100). The percentage is written too, for reading
+    by hand.
+    """
+    sid = doc.get("session_id")
+    window = doc.get("context_window")
+    if not isinstance(sid, str) or not isinstance(window, dict):
+        return
+    # A file name, so nothing that could leave the directory.
+    if not sid or not all(c.isalnum() or c in "-_" for c in sid):
+        return
+    size = window.get("context_window_size")
+    if not isinstance(size, (int, float)) or isinstance(size, bool) or size <= 0:
+        return
+    write(os.path.join(CONTEXT_DIR, sid + ".json"),
+          {"at": time.time(), "size": size, "pct": window.get("used_percentage")})
+    # One file per conversation, so they pile up; dropped past the eight days
+    # the window keeps anything for (KEEP_DAYS). A listing of a few dozen
+    # names, after the write, is nothing next to starting python.
+    cutoff = time.time() - 8 * 86400
+    try:
+        for name in os.listdir(CONTEXT_DIR):
+            path = os.path.join(CONTEXT_DIR, name)
+            if os.stat(path).st_mtime < cutoff:
+                os.unlink(path)
+    except OSError:
+        pass
+
+
+def line(doc):
+    """"context 9%": the share of its context window the session fills, the
+    figure Claude Code computes and hands over as used_percentage - the same
+    one the window's session row draws (frame.context_share).
+
+    Null until the session's first reply, which is a context still empty:
+    "context 0%", the way Claude Code's own documentation reads it, rather
+    than a status line that appears only once there is something to say.
+    Empty when there is no context_window at all, an older Claude Code."""
+    window = doc.get("context_window")
+    if not isinstance(window, dict):
+        return ""
+    percent = window.get("used_percentage")
+    if not isinstance(percent, (int, float)) or isinstance(percent, bool):
+        percent = 0
+    return "context %.0f%%" % percent
+
+
+def main():
+    try:
+        doc = json.load(sys.stdin)
+    except ValueError:
+        return
+    if not isinstance(doc, dict):
+        return
+    text = line(doc)
+    if text:
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+    context(doc)
+    limits = doc.get("rate_limits") or {}
+    if not isinstance(limits, dict):
+        return
+    live = {"five_hour": window(limits.get("five_hour")),
+            "seven_day": window(limits.get("seven_day"))}
+    if not live["five_hour"] and not live["seven_day"]:
+        return
+    live["at"] = time.time()
+    write(LIVE_PATH, live)
+
+
+if __name__ == "__main__":
+    # Whatever the payload turns out to be, Claude Code gets an exit 0 and at
+    # worst an empty status line - never a traceback where the status line
+    # goes.
+    try:
+        main()
+    except Exception:
+        pass

@@ -1,0 +1,1087 @@
+#!/usr/bin/env python3
+"""batmonitor: the claude usage box, as a window of its own.
+
+What there is to say sets the least grid - some eighty columns by thirteen
+rows - and the cell grows or shrinks until that grid fits whatever window it
+is given. Since 2026-10-16 (2.4.0, asked for: "the information always fits
+the window") the window then hands the drawing every column and row its
+whole area holds at that cell, so the axis with room to spare gets more
+drawing - wider boxes, longer meters, taller graphs - rather than an empty
+band either side. It was left over and split around the box until then:
+anchored under a konsole 1382 pixels wide, a 739-pixel drawing between two
+bands of nothing.
+
+Three things follow from that, and they are what this file is mostly about:
+
+- **It never clips.** The cell is whatever fits, with no floor, so pulling the
+  window about makes the drawing smaller and never cuts it off. Readability is
+  kept by a minimum size on the window instead, so the ordinary way of getting
+  a cell below MIN_CELL - dragging a corner - simply stops.
+- **Zoom is a ceiling on that cell, not a second scale.** Ctrl with +, - and 0,
+  or ctrl and the wheel, as in a terminal. Asking for a bigger cell asks the
+  window for the room it needs; where the room is refused - anchored under a
+  konsole, the width is the konsole's - the drawing stays at what fits rather
+  than spilling over the edge. It is remembered between sessions.
+- **Opacity is a setting**, `opacity` in box.conf, and it is the background
+  that fades and not the text: a terminal's transparency, not a faded window.
+  Read every frame like every other setting, so editing the file moves it.
+
+Started with --anchor=<pid> it wears that pid in its title for a few seconds,
+which is how the KWin script finds the konsole to pin it under: a script has
+no files and no arguments, and a caption is the one thing it can read. Once
+the window is placed the title goes back to the plain name.
+"""
+import json
+import math
+import os
+import signal
+import sys
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gsk", "4.0")
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gtk, GLib, Gdk, Gio, Gsk, Graphene, Pango  # noqa: E402
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "lib"))
+sys.path.insert(0, os.path.expanduser("~/.local/share/batmonitor"))
+import box                                       # noqa: E402
+import claude_usage                              # noqa: E402
+import frame                                     # noqa: E402
+
+# A frame costs about 5ms of one core, measured 2026-09-22 on the running
+# window: 5.0% at ten frames a second, 2.5% at five, exactly linear. Do not
+# take the figure from timing box.build() alone - that says 2.2ms (1.57 to
+# build the text, 0.08 for the Pango markup, 0.56 for Pango to lay it out)
+# and misses everything GTK does with the result. The prediction made that
+# way was out by a factor of two.
+#
+# What it reads is written by Claude Code as it works. Everything in the box but the two published
+# percentages is fresher here than `/usage` is: those come off an endpoint
+# that rate-limits, and are paced by claude_usage, not by this.
+#
+# Raised from 200ms on 2026-09-22. Cpu was never the limit - 50ms would be
+# 4.4% - but two things had to move with it. RATE_SAMPLES doubled, because
+# the graph's depth is samples × interval and 512 points at 100ms would show
+# 51s instead of 102. And REFRESH_SECONDS below had to drop under the
+# interval: at 0.15 with a 100ms frame, every other frame would redraw a
+# figure it had not re-read.
+#
+# Faster than this buys nothing. Transcripts are written per turn, the cpu
+# figure is averaged over 0.8s, and the sysfs sensors move about once a
+# second; only the graph gets smoother, and it is already smooth.
+INTERVAL_MS = 100
+# The boxes and system views, at half that since 2026-10-01 (asked for).
+# They have no graph behind everything: nothing in them moves faster than the
+# gpu load's 0.2s (box.GPU_TTL), and the machine squares take a point a
+# second. Measured on throwaway windows, 20s each, twice: the boxes view at
+# 5.9% of a core at 100ms and 3.1% at 200ms, the graph view 4.3% - so the
+# default view had become the dearest. The one thing that moves slower is the
+# burn square, a rate sample per frame: it now spans 15s instead of 7.6.
+VIEW_INTERVAL_MS = {"graph": INTERVAL_MS, "boxes": 200, "system": 200}
+claude_usage.REFRESH_SECONDS = 0.05
+# Resident: the scan is held in hand between frames and written at
+# claude_usage.SAVE_SECONDS rather than five times a second. Without this the
+# window would rewrite a 58KB document every 200ms.
+claude_usage.DAEMON = True
+
+# A list, not a name. Pango takes the first family that exists, and what it
+# does with a name that does not is the thing to avoid: measured, a missing
+# family falls back to fontconfig's default, which is proportional - "M" 40
+# times came to 3629px against 1032 for "i", and the box-drawing grid this
+# window is made of turns to rubble. With the list, every entry below
+# measures the same for both. Adwaita Mono is GNOME/Fedora, Noto Sans Mono is
+# on most desktops, DejaVu Sans Mono is the old reliable, and `monospace` is
+# whatever fontconfig calls mono when none of the three are there.
+FONT_FAMILY = "Adwaita Mono, Noto Sans Mono, DejaVu Sans Mono, monospace"
+# Under this the braille graph stops being a shape and the meters stop being
+# readable; over it the box is a poster.
+#
+# MIN_CELL is no longer a floor under the fitted cell - it was until
+# 2026-09-22, and a floor there is what clips: the drawing simply stayed at
+# seven while the window went on shrinking under it, and the scroller (which
+# has no bars, on purpose) cut off whatever no longer fitted. It is now a
+# minimum *size on the window*, recomputed as the box gains and loses rows, so
+# the drawing cannot be squeezed past readable in the first place.
+MIN_CELL = 7.0
+MAX_CELL = 40.0
+PAD = 10
+# The most grid the window hands the drawing, in cells, however much room it
+# has. Both halves of a frame grow with the grid - measured 2026-10-16,
+# box.build() in the boxes view at 0.7ms for 88x13, 0.9 for 162x13 (anchored
+# under this konsole), 5.5 for 240x60 and 11 for 300x98, and Pango's share in
+# step with the characters - so a huge window at a small zoom would cost a
+# frame more than the whole window costs now. Past this the cell grows
+# instead, over the zoom if it must: the window is still filled, by bigger
+# text. Only a shape too long and thin for the cell to grow in - 400 pixels
+# wide and the screen's height - is left with room over (see _plan).
+FILL_MAX_CELLS = 240 * 60
+# What the window opens at when nothing else says otherwise.
+#
+# A cell and not a pair of pixel figures, so the window keeps its size as the
+# box gains a row rather than squeezing what is already in it. Set to what the
+# window was *actually drawing* before this replaced `set_default_size(720,
+# 270)`, which is not the same as what those figures asked for: anchored, the
+# KWin script gives the box the konsole's width, so the height was the binding
+# axis and 270 pixels over fourteen rows came to a cell of 17.9. Measured, not
+# derived from the numbers - 15.0 was tried first, from the width, and opened
+# the window visibly smaller than the day before.
+#
+# Fourteen since 2026-10-16, asked for ("too big, by two or three"): text at
+# about the konsole's own size (Noto Sans Mono 10pt is 13.3px), the boxes
+# view opening at 759x202 where 18 gave 970x254. What had made it too big
+# that day was mostly not this but a zoom of 36.4 kept in window.json since
+# 2026-10-01 - a window of 1940x521 that ran off the bottom of the screen.
+# Ctrl 0 drops a kept zoom and comes back here.
+DEFAULT_CELL = 14.0
+# A tenth per notch, which is what a terminal's ctrl-+ does. Steps rather than
+# a fixed list: the cell is a float here, so there is nothing to snap to.
+ZOOM_STEP = 1.1
+# How far the machine line is dropped inside its own row, in Pango units
+# (1024 to the point). The grid cannot give it a row of its own - every line
+# is exactly one cell tall - but Pango can move the glyphs within a line
+# without touching the line's metrics: measured, the layout stays 42px for
+# three rows and the last line keeps y=28, rise or no rise. So the border
+# comes down a touch off the graph above it and nothing else shifts.
+#
+# Negative is downwards. Three points is about 4px, a fifth of the ~21px cell
+# this window draws at its usual size - raised from two on 2026-09-22, by eye.
+MACHINE_RISE = -3072
+
+# How often a hidden window reads the published figures, for its
+# notifications. The figures themselves are refreshed every minute
+# (claude_usage.QUOTA_TTL) whatever this says; this is only how soon a
+# change is noticed.
+QUIET_SECONDS = 10
+
+# How often a window the KWin script says is covered draws (2.5.0) - see
+# _set_covered. Slowed and never stopped: the script tells opaque from
+# see-through by window opacity alone, so a terminal with a transparent
+# background over the box passes for a wall, and a box wrongly told it is
+# covered must still show the figures, if two seconds late. Notifications go
+# on as they are: every frame still asks session_notice.
+COVERED_INTERVAL_MS = 2000
+
+# The one call the KWin script makes, on a bus name of this process's own -
+# the script knows a window by its pid and nothing else.
+COVER_PATH = "/org/totorock/batmonitor"
+COVER_XML = """<node>
+  <interface name="org.totorock.batmonitor.Window">
+    <method name="SetCovered">
+      <arg name="covered" type="b" direction="in"/>
+    </method>
+  </interface>
+</node>"""
+
+# How long the konsole's pid stays in the title. The KWin script reads it the
+# moment the window appears, so this is slack, not a deadline.
+ANCHOR_SECONDS = 6
+
+# The background carries the opacity, and the text does not. A window-wide
+# opacity (Gtk.Widget.set_opacity) fades the drawing along with everything
+# behind it, which on a box that is nothing but thin glyphs on near-black is
+# the wrong half to lose. This is what a terminal means by transparency: the
+# panel goes see-through, the text stays as written.
+CSS = """
+window { background-color: rgba(13, 15, 17, %.3f); }
+label.box { color: #cccccc; }
+"""
+
+
+# Where the zoom is kept between sessions. This window is closed and reopened
+# every time a konsole starts a claude, so a zoom that lived only in the
+# process would have to be set again several times a day.
+#
+# Its own file under the state directory, and not box.conf: that file is the
+# user's to write and this one is the window's, and a setting the window
+# rewrites underneath an editor is a setting nobody can hold on to. Nothing
+# else reads this, so it carries no version - a file that cannot be read is a
+# window that opens unzoomed.
+ZOOM_PATH = os.path.join(frame.STATE_DIR, "window.json")
+
+# The one place the version is written: install.sh and package.sh read this
+# line as it stands, `--version` prints it, the log's "started" line carries
+# it, and the "Versions" section of CLAUDE.md says what each one changed.
+# Numbered from 1.0.2 on (2026-09-30); the two before it were numbered after
+# the fact.
+VERSION = "2.9.6"
+
+# The GTK application id. Also the name of the menu entry and of the icon:
+# on Wayland that name is how KWin ties the window to both.
+APP_ID = "org.totorock.batmonitor"
+
+# The bat left of user@host, as a share of the row's height. Near the height
+# of a capital, so that it sits on the line as a letter would rather than
+# standing over it; the three columns frame.MARK_COLUMNS keeps are wider than
+# it needs at this height, and it is centred in them.
+MARK_HEIGHT = 0.72
+
+
+def _load_mark():
+    """bat.png as a texture, or None - in which case the columns stay blank.
+
+    Beside the modules once installed; beside the sources in src/icons when
+    run from the tree, which is where the bench finds it.
+    """
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for path in (os.path.join(os.path.dirname(box.__file__), "bat.png"),
+                 os.path.join(here, "icons", "bat.png")):
+        if os.path.exists(path):
+            try:
+                return Gdk.Texture.new_from_filename(path)
+            except GLib.Error as exc:
+                frame.log("bat.png not loaded: %s" % exc.message)
+                return None
+    frame.log("bat.png not found - user@host is drawn without it")
+    return None
+
+
+class MarkedLabel(Gtk.Label):
+    """The box's label, and the bat painted into the columns kept for it.
+
+    A label draws text and nothing else, and Pango markup has no image. So
+    frame.marked_note() leaves blank columns in front of user@host, and this
+    finds them in the laid-out text at every snapshot and paints the texture
+    there. Asking the layout rather than computing from the cell is what makes
+    it follow the zoom, the fit and the centring for nothing: wherever Pango
+    put the characters, the bat is on them.
+    """
+    __gtype_name__ = "BatmonitorMarkedLabel"
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.mark = _load_mark()
+        self.mark_note = None            # the text the bat stands in front of
+
+    def do_snapshot(self, snapshot):
+        Gtk.Label.do_snapshot(self, snapshot)
+        rect = self.mark_rect()
+        if rect is None:
+            return
+        try:
+            # Mipmapped: the texture is 506 px wide and drawn at about 35.
+            snapshot.append_scaled_texture(self.mark, Gsk.ScalingFilter.TRILINEAR, rect)
+        except AttributeError:           # GTK before 4.10
+            snapshot.append_texture(self.mark, rect)
+
+    def mark_rect(self):
+        """Where the bat goes, in the label's own coordinates, or None.
+
+        None whenever the note is not on screen as written - hidden by
+        SHOW_HOST, dropped for want of room beside the graph's figure, or cut
+        short - since there is then no room kept for it either.
+        """
+        if self.mark is None or not self.mark_note or not frame.MARK_COLUMNS:
+            return None
+        layout = self.get_layout()
+        text = layout.get_text()
+        # The occurrence with the kept columns in front of it: the header can
+        # carry user@host too, when btop's clock_format asks for /user@/host,
+        # and the first one found would then put the bat on the top border.
+        room = frame.MARK_COLUMNS + 1
+        at = text.find(self.mark_note)
+        while at != -1 and not (at >= room and text[at - room:at].isspace()):
+            at = text.find(self.mark_note, at + 1)
+        if at == -1:
+            return None
+        # index_to_pos wants a byte offset, and the braille before it is
+        # three bytes a character.
+        first = layout.index_to_pos(len(text[:at - frame.MARK_COLUMNS - 1].encode()))
+        gap = layout.index_to_pos(len(text[:at - 1].encode()))
+        left, top = self.get_layout_offsets()
+        room_w = (gap.x - first.x) / Pango.SCALE
+        room_h = first.height / Pango.SCALE
+        aspect = self.mark.get_width() / self.mark.get_height()
+        h = min(room_h * MARK_HEIGHT, room_w / aspect)
+        w = h * aspect
+        return Graphene.Rect().init(left + first.x / Pango.SCALE + (room_w - w) / 2,
+                                    top + first.y / Pango.SCALE + (room_h - h) / 2,
+                                    w, h)
+
+    def toggle_rect(self):
+        """Where the "open with claude" tick and its words are, in the
+        label's own coordinates, as (x, y, width, height) - or None when
+        none is drawn. Asked of the layout, like mark_rect, so it follows
+        the zoom and the fit. The last occurrence: it is on the bottom row.
+        """
+        words = box.open_toggle()
+        if not words:
+            return None
+        layout = self.get_layout()
+        text = layout.get_text()
+        # Spaces reach Pango as no-break spaces (render.escape).
+        at = text.rfind(words.replace(" ", " "))
+        if at == -1:
+            return None
+        first = layout.index_to_pos(len(text[:at].encode()))
+        last = layout.index_to_pos(len(text[:at + len(words) - 1].encode()))
+        left, top = self.get_layout_offsets()
+        return (left + first.x / Pango.SCALE, top + first.y / Pango.SCALE,
+                (last.x + last.width - first.x) / Pango.SCALE, first.height / Pango.SCALE)
+
+    def on_toggle(self, x, y):
+        """Whether (x, y), in the label's coordinates, falls on the tick."""
+        rect = self.toggle_rect()
+        return bool(rect) and (rect[0] <= x < rect[0] + rect[2]
+                               and rect[1] <= y < rect[1] + rect[3])
+
+
+def _load_css(provider, text):
+    """load_from_string where GTK has it (4.12 on), load_from_data before.
+
+    The older call changed its signature in GTK 4.9 and is deprecated since
+    4.12, so which one works depends on the distribution: Ubuntu 24.04 ships
+    4.14, Bazzite 4.22.
+    """
+    if hasattr(provider, "load_from_string"):
+        provider.load_from_string(text)
+    else:
+        provider.load_from_data(text.encode())
+
+
+def _window_state():
+    """window.json as a dict, or {} for a file missing or unreadable."""
+    try:
+        with open(ZOOM_PATH) as fh:
+            state = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _load_zoom():
+    """The cell the window was left at, or None for "whatever fits"."""
+    cell = _window_state().get("cell")
+    try:
+        cell = float(cell)
+    except (TypeError, ValueError):
+        return None
+    # Clamped rather than trusted: the bounds may have moved since it was
+    # written, and a cell of 400 is a window nobody asked for.
+    return max(MIN_CELL, min(cell, MAX_CELL))
+
+
+def _save_window(**changes):
+    """Written through a temporary file, like every other state this keeps: a
+    window killed mid-write should lose its zoom, not open on a broken file.
+    Merged into what is there. A "view" key left by 1.1.0 before its release
+    is dropped: the view is no longer kept (see box.DEFAULT_VIEW)."""
+    state = _window_state()
+    state.pop("view", None)
+    state.update(changes)
+    try:
+        os.makedirs(frame.STATE_DIR, exist_ok=True)
+        tmp = ZOOM_PATH + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(state, fh)
+        os.replace(tmp, ZOOM_PATH)
+    except OSError as exc:                       # a zoom is not worth a crash
+        frame.log("window state not saved: %r" % (exc,))
+
+
+def _save_zoom(cell):
+    _save_window(cell=cell)
+
+
+class Window(Gtk.ApplicationWindow):
+    def __init__(self, app, anchor=""):
+        super().__init__(application=app,
+                         title="batmonitor #%s" % anchor if anchor else "batmonitor")
+        self.cols = 0                            # the grid drawn, filling the window
+        self.rows = 0
+        self.min_cols = 0                        # the least grid the drawing needs
+        self.min_rows = 0
+        self.cell = DEFAULT_CELL
+        self.label = MarkedLabel(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        # "box", not "frame": `.frame` is a class the GTK theme styles -
+        # Adwaita and Breeze both give it a one-pixel border - and until
+        # 2026-09-28 that drew a thin light frame round the whole drawing,
+        # which nothing here asked for.
+        self.label.add_css_class("box")
+        self.label.set_use_markup(True)
+        # The label asks for as much room as its longest row, which would stop
+        # the window ever being made smaller than the drawing. Behind a
+        # scroller told to keep its bars to itself it asks for nothing, and
+        # the drawing is scaled to fit rather than scrolled.
+        scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.EXTERNAL,
+                                      vscrollbar_policy=Gtk.PolicyType.EXTERNAL,
+                                      hexpand=True, vexpand=True)
+        scroller.set_child(self.label)
+        handle = Gtk.WindowHandle()              # drag the body to move it
+        handle.set_child(scroller)
+        self.set_child(handle)
+        self.ratio = self._advance_ratio()
+        # A ceiling on the cell, or None for "whatever fits". Read back from
+        # the last session before the first frame, so the window opens at the
+        # size it was left at rather than at the default and then jumping.
+        self.zoom = _load_zoom()
+        # Which drawing: "boxes" at every launch, then "v" goes round
+        # box.VIEWS. Not kept between launches - see box.DEFAULT_VIEW.
+        self.view = box.DEFAULT_VIEW
+        self._opacity = None                     # forces the first CSS load
+        self._notice_id = 0                      # the notification to replace
+        self._quiet = None                       # the hidden-window timer
+        self._covered = False                    # under another window, says KWin
+        self._attrs = None                       # (cell, Pango.AttrList)
+        self._error = None                       # the last frame failure logged
+        self._css = Gtk.CssProvider()
+        display = Gdk.Display.get_default()
+        if display is not None:
+            # Its own provider, reloaded when the setting moves. The one in
+            # main() carries what never changes.
+            Gtk.StyleContext.add_provider_for_display(
+                display, self._css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        self._shape = None                       # (cols, rows) last sized for
+        # Whether batmonitor-open brings this window up with every claude
+        # session: the tick in the bottom border (box.OPEN_WITH_CLAUDE).
+        # Yes unless window.json says no.
+        self.open_with_claude = _window_state().get("open_with_claude") is not False
+        box.OPEN_WITH_CLAUDE = self.open_with_claude
+        box.TICK_MARKS = self._tick_marks()
+        self._pointing = False                   # the hand cursor is up
+        self.refresh()                           # sets cols/rows to size from
+        self.set_default_size(*self._size_for(self.zoom or DEFAULT_CELL))
+        self._tick = None
+        self._interval = None                    # the pace self._tick runs at
+        self._start_ticking()
+        self.connect("realize", self._watch_visibility)
+        self._watch_zoom_keys()
+        self._watch_toggle()
+        self._serve_cover()
+        self.connect("notify::is-active", self._on_active)
+        self.connect("close-request", self._on_close_request)
+        if anchor:
+            GLib.timeout_add_seconds(ANCHOR_SECONDS, self._drop_anchor)
+
+    # --- zoom, as a terminal does it ---------------------------------------
+    #
+    # There is nothing to make bigger here but the cell: the grid is what
+    # there is to say, so a terminal's "more rows at a smaller font" has no
+    # meaning and what is left is the window's own size. So zoom asks the
+    # window for the room a given cell needs, and `_fit` treats that cell as a
+    # ceiling rather than as the answer - which is what keeps it honest when
+    # the room is refused. Anchored under a konsole the width is the
+    # konsole's, so a zoom past what that width carries simply stops there
+    # instead of drawing over the edge.
+
+    def _watch_zoom_keys(self):
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key)
+        self.add_controller(keys)
+        # BOTH_AXES: a wheel tilted sideways is still a notch, and a touchpad
+        # sends both at once.
+        scroll = Gtk.EventControllerScroll(
+            flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+        scroll.connect("scroll", self._on_scroll)
+        self.add_controller(scroll)
+
+    def _on_key(self, _controller, keyval, _code, state):
+        if not state & Gdk.ModifierType.CONTROL_MASK:
+            # "v" alone, no modifier: the window takes no text, so a bare
+            # letter is free, and it is the one a person would guess.
+            if keyval in (Gdk.KEY_v, Gdk.KEY_V) and not state & (
+                    Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK):
+                self._switch_view()
+                return True
+            return False
+        # Both rows of the keyboard, and "=" because that is the unshifted key
+        # "+" lives on - every terminal takes it, and asking for shift here
+        # would be the one that did not.
+        if keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+            self._zoom_by(ZOOM_STEP)
+        elif keyval in (Gdk.KEY_minus, Gdk.KEY_underscore, Gdk.KEY_KP_Subtract):
+            self._zoom_by(1.0 / ZOOM_STEP)
+        elif keyval in (Gdk.KEY_0, Gdk.KEY_KP_0):
+            self._zoom_to(None)
+        else:
+            return False
+        return True
+
+    def _switch_view(self):
+        """The next drawing, for this session only.
+
+        The least width in hand is dropped: it only ever grows within one
+        view (see refresh), and the boxes view's would otherwise stay on the
+        graph view's when switching back. The window keeps its size; the cell
+        is refitted to the new shape, as when the box gains a row.
+        """
+        views = box.VIEWS
+        self.view = views[(views.index(self.view) + 1) % len(views)]
+        self.min_cols = self.min_rows = 0
+        self.refresh()
+        self._retime()
+
+    def _view_interval(self):
+        if self._covered:
+            return COVERED_INTERVAL_MS
+        return VIEW_INTERVAL_MS.get(self.view, INTERVAL_MS)
+
+    def _retime(self):
+        """The timer at the pace the window should now run at, if it is
+        running at all: a hidden window has none, and picks the pace up when
+        it is shown again."""
+        if self._tick is not None and self._interval != self._view_interval():
+            GLib.source_remove(self._tick)
+            self._tick = None
+            self._start_ticking()
+
+    # --- the tick: open with every claude session, or not ------------------
+    #
+    # A click on "☑ open with claude", in the bottom border, turns it over;
+    # anywhere else a press goes on to the WindowHandle round the label and
+    # drags the window as it always did. The label's gesture sees the press
+    # first - it is deeper - and claims it only on the tick. The pointer is a
+    # hand over the tick, so it reads as something to click.
+
+    def _watch_toggle(self):
+        click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+        click.connect("pressed", self._on_press)
+        self.label.add_controller(click)
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", lambda _c, x, y: self._point(self.label.on_toggle(x, y)))
+        motion.connect("leave", lambda _c: self._point(False))
+        self.label.add_controller(motion)
+
+    def _on_press(self, gesture, _n_press, x, y):
+        if not self.label.on_toggle(x, y):
+            return                               # the handle's: a drag
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self._toggle_open()
+
+    def _point(self, over):
+        if over != self._pointing:
+            self._pointing = over
+            self.label.set_cursor_from_name("pointer" if over else None)
+
+    def _toggle_open(self):
+        """Turn the tick over: saved for batmonitor-open, drawn at once, and
+        said in the log, which is where "why did it not open" is answered."""
+        self.open_with_claude = not self.open_with_claude
+        box.OPEN_WITH_CLAUDE = self.open_with_claude
+        _save_window(open_with_claude=self.open_with_claude)
+        frame.log("open with claude: %s" % ("on" if self.open_with_claude else
+                                            "off - the menu entry still opens it"))
+        self.refresh()
+
+    def _tick_marks(self):
+        """☑ and ☐ where this font draws them as wide as "M", the ASCII pair
+        otherwise - see box.TICK_MARKS. Measured, like _advance_ratio."""
+        desc = Pango.FontDescription(FONT_FAMILY)
+        desc.set_absolute_size(100 * Pango.SCALE)
+        widths = set()
+        for text in ("M" * 10, "☑" * 10, "☐" * 10):
+            layout = self.create_pango_layout(text)
+            layout.set_font_description(desc)
+            if layout.get_unknown_glyphs_count():
+                return ("[x]", "[ ]")
+            widths.add(layout.get_pixel_size()[0])
+        return ("☑", "☐") if len(widths) == 1 else ("[x]", "[ ]")
+
+    def _on_scroll(self, controller, _dx, dy):
+        if not controller.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK:
+            return False                         # an ordinary scroll is nobody's
+        if dy:
+            self._zoom_by(ZOOM_STEP if dy < 0 else 1.0 / ZOOM_STEP)
+        return True
+
+    def _zoom_by(self, factor):
+        """One notch from where the drawing actually stands.
+
+        From `self.cell` and not from `self.zoom`: a window that was pulled
+        larger by hand has a cell nothing asked for, and a first ctrl-+ that
+        jumped back to the last zoomed figure would undo that resize instead
+        of adding to it.
+        """
+        self._zoom_to((self.zoom or self.cell) * factor)
+
+    def _zoom_to(self, cell):
+        """`cell` None goes back to "whatever fits", at the default size."""
+        if cell is not None:
+            # To the thousandth: a notch is a float product, and window.json
+            # kept 16.800000000000004 for 16.8.
+            cell = round(max(MIN_CELL, min(float(cell), MAX_CELL)), 3)
+        self.zoom = cell
+        _save_zoom(cell)
+        self.set_default_size(*self._size_for(cell or DEFAULT_CELL))
+        self.refresh()
+
+    def _size_for(self, cell):
+        """The window that holds the whole box at `cell`, within the screen.
+
+        Clamped to the monitor rather than to a pair of constants: the same
+        box on a 4K panel and on a laptop wants the same cell and two very
+        different windows, and a default written in pixels is right on exactly
+        one machine.
+
+        The least grid, not the one drawn: the drawing fills whatever this
+        asks for, so sizing from what it last filled would only ever grow.
+        """
+        cols = self.min_cols or 77
+        rows = self.min_rows or 15
+        width = int(round(cols * self.ratio * cell)) + 2 * PAD
+        height = int(round(rows * cell)) + 2 * PAD
+        area = self._monitor_area()
+        if area is not None:
+            width = min(width, int(area.width * 0.95))
+            height = min(height, int(area.height * 0.60))
+        return max(width, 1), max(height, 1)
+
+    def _monitor_area(self):
+        """The screen this window is on, or the first one there is.
+
+        Before the window is realized there is no surface to ask, which is
+        exactly when the opening size is being worked out - hence the
+        fallback. Either way it is only ever used to keep a size inside the
+        screen, so the wrong monitor of two is not a wrong answer.
+        """
+        display = Gdk.Display.get_default()
+        if display is None:
+            return None
+        surface = self.get_surface()
+        monitor = display.get_monitor_at_surface(surface) if surface else None
+        if monitor is None:
+            monitors = display.get_monitors()
+            monitor = monitors.get_item(0) if monitors.get_n_items() else None
+        return monitor.get_geometry() if monitor is not None else None
+
+    # --- drawing only while there is someone to see it ---------------------
+    #
+    # A box nobody is looking at costs exactly as much as one being read: the
+    # readings are taken, the markup is built, GTK lays it out. Measured at
+    # 100ms that is 5.1% of a core, of which about 3ms a frame is GTK's share
+    # - spent, when the window is minimised or fully covered, on pixels that
+    # go nowhere.
+    #
+    # The compositor already knows. Wayland says SUSPENDED for a surface whose
+    # content is not visible, and MINIMIZED for the obvious case; GTK 4.22
+    # passes both through as GdkToplevel state. So the timer stops on either
+    # and starts again on the way back, with an immediate frame so the window
+    # is never briefly showing an old one.
+    #
+    # Not for a window that is only covered, though. Measured 2026-10-16 on
+    # KWin 6.7.5: wholly under a full-screen window, a window is neither
+    # suspended nor kept waiting for its frame callbacks - drawn five times a
+    # second out of five - and this one cost 5.7% of a core behind a
+    # full-screen video. "Or fully covered" was written here, and nowhere
+    # measured, from 2026-09-22 on. The KWin script tells it instead: see
+    # _set_covered.
+
+    def _start_ticking(self):
+        if self._quiet is not None:
+            GLib.source_remove(self._quiet)
+            self._quiet = None
+        if self._tick is None:
+            self._interval = self._view_interval()
+            self._tick = GLib.timeout_add(self._interval, self.refresh)
+
+    def _stop_ticking(self):
+        if self._tick is not None:
+            GLib.source_remove(self._tick)
+            self._tick = None
+        # Hidden, the window still watches the session for its notifications
+        # - that is when they matter - but reads only the published figures,
+        # every QUIET_SECONDS, and draws nothing.
+        if self._quiet is None:
+            self._quiet = GLib.timeout_add_seconds(QUIET_SECONDS, self._quiet_tick)
+
+    def _quiet_tick(self):
+        try:
+            notice = box.quiet_tick()
+            if notice:
+                self._notify(*notice)
+        except Exception as exc:                 # never worth the window
+            frame.log("hidden tick failed: %r" % (exc,))
+        return True
+
+    def _watch_visibility(self, *_):
+        surface = self.get_surface()
+        if surface is None:
+            return
+        # SUSPENDED arrived in GTK 4.12. On an older one, minimised is all
+        # there is to go on - better than an AttributeError in a realize
+        # handler, which would leave the timer running and say so nowhere.
+        hidden_states = (Gdk.ToplevelState.MINIMIZED
+                         | getattr(Gdk.ToplevelState, "SUSPENDED", 0))
+
+        def on_state(*_args):
+            if surface.get_state() & hidden_states:
+                self._stop_ticking()
+            else:
+                self.refresh()          # catch up before the first tick
+                self._start_ticking()
+
+        surface.connect("notify::state", on_state)
+        on_state()
+
+    # --- covered, by the KWin script's word ----------------------------------
+
+    def _serve_cover(self):
+        """Answer the KWin script's SetCovered on org.totorock.batmonitor.w<pid>.
+
+        A bus name of this window's own, owned and served in this process:
+        nothing is started. Without a session bus, or with no KWin to call,
+        nothing ever arrives and the window runs at its view's pace as it
+        always has. register_object_with_closures2 where GLib has it (2.84):
+        the older call it replaces warns at every start there, into
+        window.log, and is all Ubuntu 24.04 has.
+        """
+        try:
+            info = Gio.DBusNodeInfo.new_for_xml(COVER_XML).interfaces[0]
+        except GLib.Error as exc:
+            frame.log("cover hints not served: %s" % exc.message)
+            return
+
+        def acquired(conn, _name):
+            register = (getattr(conn, "register_object_with_closures2", None)
+                        or conn.register_object)
+            try:
+                register(COVER_PATH, info, self._on_cover_call, None, None)
+            except (GLib.Error, TypeError) as exc:
+                frame.log("cover hints not served: %s" % (exc,))
+
+        Gio.bus_own_name(Gio.BusType.SESSION, "%s.w%d" % (APP_ID, os.getpid()),
+                         Gio.BusNameOwnerFlags.NONE, acquired, None, None)
+
+    def _on_cover_call(self, _conn, _sender, _path, _iface, method, params,
+                       invocation):
+        if method == "SetCovered":
+            self._set_covered(bool(params.unpack()[0]))
+        invocation.return_value(None)
+
+    def _set_covered(self, covered):
+        """Under another window or no longer, as the KWin script sees it.
+
+        Covered, the window draws every COVERED_INTERVAL_MS instead of at its
+        view's pace; uncovered, it catches up at once and goes back to it.
+        The script speaks only when the answer changes, so nothing here is
+        repeated per frame.
+        """
+        if covered == self._covered:
+            return
+        self._covered = covered
+        if not covered and self._tick is not None:
+            self.refresh()                       # catch up before the first tick
+        self._retime()
+
+    def _on_active(self, *_):
+        # A window that has the focus is being looked at, whatever the script
+        # last said: should a "covered" ever be left standing - the script
+        # disabled while the box was under something - one click undoes it.
+        if self.is_active() and self._covered:
+            self._set_covered(False)
+
+    def _on_close_request(self, *_):
+        # The close button, alt-F4, the taskbar's Close: whatever the
+        # compositor asks to close, it asks through this. Said on the
+        # "stopped" line - see _STOPPED_BY - and the window closes as ever.
+        _stopped_by("window closed")
+        return False
+
+    def _drop_anchor(self):
+        self.set_title("batmonitor")
+        return False
+
+    def _advance_ratio(self):
+        """How wide a cell is against how tall, for this font. Measured rather
+        than assumed: it decides which axis runs out first."""
+        layout = self.create_pango_layout("M" * 40)
+        desc = Pango.FontDescription(FONT_FAMILY)
+        desc.set_absolute_size(100 * Pango.SCALE)
+        layout.set_font_description(desc)
+        width = layout.get_pixel_size()[0]
+        return (width / 40.0) / 100.0 if width else 0.6
+
+    def _fit(self, size=None):
+        """The cell that fills the window without overflowing it - whichever
+        axis runs out first, as main.qml does it.
+
+        No floor. A floor here is what clips: below it the drawing stops
+        shrinking while the window goes on, and the scroller - which has no
+        bars on purpose - takes the difference off the right and the bottom.
+        MIN_CELL is held as a minimum size on the window instead (see
+        `_hold_shape`), which is the same guarantee made where it can be kept.
+
+        `self.zoom` caps it and never raises it, so a cell asked for and not
+        granted shows as a smaller drawing rather than as a bigger one spilling
+        over the edge.
+
+        Fitted to the *least* grid since 2026-10-16: the axis that runs out
+        first sets the cell, and _plan gives the other one more grid rather
+        than leaving it empty. The one place the zoom is overruled is past
+        FILL_MAX_CELLS, where filling the window takes a bigger cell than the
+        zoom asked for.
+
+        `size` is a window's (width, height), this one's when None: the
+        bench asks about shapes the window has not got.
+        """
+        w, h = self._room(size)
+        if w <= 0 or h <= 0 or not self.min_cols or not self.min_rows:
+            return self.cell
+        ceiling = max(min(self.zoom or MAX_CELL, MAX_CELL),
+                      math.sqrt(w * h / (self.ratio * FILL_MAX_CELLS)))
+        return max(1.0, min(w / (self.min_cols * self.ratio), h / self.min_rows,
+                            ceiling))
+
+    def _room(self, size=None):
+        width, height = size or (self.get_width(), self.get_height())
+        return width - 2 * PAD, height - 2 * PAD
+
+    def _plan(self, size=None):
+        """(cell, cols, rows): the cell, and the grid it fills the window
+        with - every whole column and row there is room for, never less than
+        the drawing needs. None before the window has a size or the drawing
+        has said what it needs. `size` as _fit."""
+        w, h = self._room(size)
+        if w <= 0 or h <= 0 or not self.min_cols or not self.min_rows:
+            return None
+        cell = self._fit(size)
+        # A hair over, so a grid that fits exactly is not lost to the float.
+        cols = max(self.min_cols, int(w / (self.ratio * cell) + 1e-6))
+        rows = max(self.min_rows, int(h / cell + 1e-6))
+        # Over the budget only where the cell could not grow - the fit held
+        # it - and then on the axis with room to spare, which keeps the
+        # drawing's least size on the other and leaves the rest empty.
+        if cols * rows > FILL_MAX_CELLS:
+            if rows > self.min_rows:
+                rows = max(self.min_rows, FILL_MAX_CELLS // cols)
+            else:
+                cols = max(self.min_cols, FILL_MAX_CELLS // rows)
+        return cell, cols, rows
+
+    def _hold_shape(self):
+        """Keep the window big enough for a readable cell, as the box changes.
+
+        Two things, both of which have to follow the box rather than be set
+        once: the smallest window that still draws at MIN_CELL, and - where a
+        zoom is in force - the window that draws at the zoom. A session
+        arriving adds a row to the box, so both move under it.
+
+        Only when the shape actually changes. set_default_size on a mapped
+        window resizes it, and doing that ten times a second would fight both
+        the user's hands and the KWin script's own placement.
+
+        The least grid's shape, not the drawn one's: the drawn one follows the
+        window, and a minimum that followed it would hold the window at
+        whatever size it last had.
+        """
+        shape = (self.min_cols, self.min_rows)
+        if shape == self._shape or not self.min_cols or not self.min_rows:
+            return
+        self._shape = shape
+        self.set_size_request(
+            int(self.min_cols * self.ratio * MIN_CELL) + 2 * PAD,
+            int(self.min_rows * MIN_CELL) + 2 * PAD)
+        if self.zoom:
+            # The box grew or shrank while zoomed: give it the room for the
+            # cell that was asked for. The KWin script follows the height -
+            # its harness covers exactly this, "box changes its own height".
+            self.set_default_size(*self._size_for(self.zoom))
+
+    def _notify(self, title, body):
+        """Tell the desktop, over D-Bus, and do not wait for the answer.
+
+        In this process and not through notify-send: the window starts no
+        subprocess to draw, and a notification is part of what it says. Each
+        replaces the one before it, so "at 92%" becomes "full" in place rather
+        than stacking. The desktop-entry hint files it under this app's name
+        and icon in Plasma's history.
+        """
+        frame.log("notified: %s - %s" % (title, body))
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except GLib.Error as exc:
+            frame.log("notification not sent: %s" % exc.message)
+            return
+        args = GLib.Variant("(susssasa{sv}i)", (
+            "batmonitor", self._notice_id, APP_ID, title, body, [],
+            {"desktop-entry": GLib.Variant("s", APP_ID)}, -1))
+
+        def sent(conn, result):
+            try:
+                self._notice_id = conn.call_finish(result).unpack()[0]
+            except GLib.Error as exc:
+                frame.log("notification not sent: %s" % exc.message)
+
+        bus.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+                 "org.freedesktop.Notifications", "Notify", args,
+                 GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, -1, None, sent)
+
+    def _hold_opacity(self):
+        """The background alpha, from box.conf, reloaded only when it moves.
+
+        Read after box.build, which is what re-reads the file: the settings
+        cache is per frame and reset there. A window open for days follows an
+        edit within a frame, and nothing is parsed twice.
+        """
+        opacity = frame.btop_number("opacity", 1.0, 0.1, 1.0)
+        if opacity == self._opacity:
+            return
+        self._opacity = opacity
+        _load_css(self._css, CSS % opacity)
+
+    def refresh(self):
+        try:
+            # Planned on what the drawing needed last frame, built, and
+            # planned again only if that has changed - a session arriving adds
+            # a row, a view switch changes everything. Two builds on those
+            # frames, one on every other: what build() costs twice is the
+            # scan it skips the second time (REFRESH_SECONDS) and a few
+            # hundred microseconds.
+            plan = None
+            for _ in range(2):
+                plan = self._plan()
+                cell, cols, rows = plan or (self.cell, 0, 0)
+                markup, cols, count = box.build(cols, self.view, rows)
+                need = box.LAST_NATURAL or (cols, count)
+                # The least width only grows within a view: with the width
+                # re-measured every frame, a reading gaining a digit (9% ->
+                # 10%) moved it 77 <-> 78 columns, and where the width sets
+                # the cell the whole drawing breathed with it (found in
+                # review, 2026-09-28, on the width the drawing was then).
+                least = (max(self.min_cols, need[0]), need[1])
+                settled = least == (self.min_cols, self.min_rows)
+                self.min_cols, self.min_rows = least
+                if settled or (plan is None and self._plan() is None):
+                    break
+            self.cols, self.rows = cols, count
+            notice = box.session_notice()
+            if notice:
+                self._notify(*notice)
+            # Never bigger than the grid just built can take: one that came
+            # out larger than planned - it needed more - is drawn smaller
+            # for that frame rather than spilling over the edge.
+            w, h = self._room()
+            if w > 0 and h > 0:
+                cell = max(1.0, min(cell, w / (cols * self.ratio), h / count))
+            lines = list(markup)
+            if lines and MACHINE_RISE:
+                # The last row is the machine line - see box.build, which puts
+                # the readings in place of the box's bottom border.
+                lines[-1] = '<span rise="%d">%s</span>' % (MACHINE_RISE, lines[-1])
+            self.label.mark_note = frame.host_note()
+            self.label.set_markup("\n".join(lines))
+            # Built again only when the cell changes; handed over every frame,
+            # since not every GTK keeps them across set_markup.
+            if self._attrs is None or self._attrs[0] != cell:
+                attrs = Pango.AttrList()
+                desc = Pango.FontDescription(FONT_FAMILY)
+                desc.set_absolute_size(cell * Pango.SCALE)
+                attrs.insert(Pango.attr_font_desc_new(desc))
+                # Rows at exactly the cell height, so the box-drawing glyphs
+                # meet top to bottom; left to Pango's own leading, every
+                # vertical border comes out as a column of dashes.
+                attrs.insert(Pango.attr_line_height_new_absolute(int(cell * Pango.SCALE)))
+                self._attrs = (cell, attrs)
+            self.label.set_attributes(self._attrs[1])
+            self.cell = cell
+            self._hold_shape()
+            self._hold_opacity()
+            self._error = None
+        except Exception as exc:                 # a window is not worth a crash
+            self.label.set_text("%r" % (exc,))
+            # In the log as well, once per fault and not once per frame. On
+            # screen only, it was found by a screenshot on 2026-09-28 - after
+            # six measurements had been taken of a window drawing nothing but
+            # an AttributeError.
+            if repr(exc) != self._error:
+                self._error = repr(exc)
+                frame.log("frame failed: %r" % (exc,))
+        return True                              # keep the timer alive
+
+
+def main():
+    if "--version" in sys.argv[1:]:
+        print("batmonitor %s" % VERSION)
+        return
+    anchor = ""
+    for arg in sys.argv[1:]:
+        if arg.startswith("--anchor="):
+            anchor = arg.split("=", 1)[1]
+    # NON_UNIQUE: uniqueness is the claim file batmonitor-open keeps, not
+    # GTK's. Left to itself GTK would hand a second launch's arguments to the
+    # window already up and exit, which looks like the same thing and is not:
+    # the second launch carries a different --anchor, and the KWin script
+    # would be asked to re-pin a window it has already placed.
+    app = Gtk.Application(application_id=APP_ID,
+                          flags=Gio.ApplicationFlags.NON_UNIQUE)
+    # The icon install.sh puts in the hicolor theme, named after the id. On
+    # Plasma the title bar and the taskbar take it from the menu entry
+    # (see the .desktop file); this is the window saying it itself, for a
+    # compositor that asks the window rather than the entry.
+    Gtk.Window.set_default_icon_name(APP_ID)
+
+    def on_activate(a):
+        # The opaque background, as the floor under whatever opacity the
+        # window then asks for. Loaded here as well as in the window so that a
+        # window which never reaches its first frame still has a background
+        # rather than the theme's.
+        css = Gtk.CssProvider()
+        _load_css(css, CSS % 1.0)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Window(a, anchor).present()
+
+    app.connect("activate", on_activate)
+    # SIGTERM ends the main loop rather than the process. It is how kill and
+    # uninstall.sh close the window, and left to its default it killed the
+    # process where it stood: app.run() never returned, the "stopped" line
+    # below was never written, and a window closed on purpose left the same
+    # trace as a crash - one "started" line and nothing after it. Seen on
+    # 2026-09-28 for two windows in a row.
+    _signal_add(signal.SIGTERM, _quit_on_signal, app)
+    frame.log("window %d started (%s)" % (os.getpid(), VERSION))
+    code = app.run([])
+    # Whatever was counted since the last periodic save. Here rather than in
+    # a close handler because both ways out - the window closed, SIGTERM -
+    # come back through app.run().
+    claude_usage.flush()
+    # The other end of the same line, and it is not decoration. On 2026-09-22
+    # a window disappeared during a run of changes with no coredump, nothing
+    # on stderr and nothing in the journal - and there was no way to tell a
+    # crash from a window somebody closed, because a clean exit said exactly
+    # as much as a silent one: nothing. Now the log carries both ends, so the
+    # next time the question is asked it can be answered.
+    frame.log("window %d stopped (%s)%s" % (os.getpid(), code,
+                                            ": " + _STOPPED_BY if _STOPPED_BY else ""))
+
+
+# What ended the main loop, for the "stopped" line: "window closed" or
+# "SIGTERM", the first one to happen. Since 2026-10-20: the log then held 27
+# windows gone within a minute of starting since 2026-10-01, each a clean
+# "stopped (0)" with no error near it, and nothing to tell a hand closing the
+# window from something sending it SIGTERM - which is the whole question.
+_STOPPED_BY = None
+
+
+def _stopped_by(reason):
+    global _STOPPED_BY
+    if _STOPPED_BY is None:
+        _STOPPED_BY = reason
+
+
+def _signal_add(signum, handler, data):
+    """GLibUnix.signal_add where there is one, GLib.unix_signal_add where not.
+
+    PyGObject 3.56 warns about the second - a warning that would land in
+    window.log on every start. The fallback is not dead weight: measured
+    2026-09-28, Ubuntu 24.04 (PyGObject 3.48) and 25.10 (3.50) have a
+    GLibUnix module with no signal_add in it, hence the AttributeError, and
+    there the old call works without a word.
+    """
+    try:
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+        return GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signum, handler, data)
+    except (ImportError, ValueError, AttributeError):
+        return GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signum, handler, data)
+
+
+def _quit_on_signal(app):
+    _stopped_by("SIGTERM")
+    app.quit()
+    return GLib.SOURCE_REMOVE
+
+
+main()
