@@ -36,6 +36,7 @@ import math
 import os
 import signal
 import sys
+import time
 
 import gi
 
@@ -139,6 +140,11 @@ DEFAULT_CELL = 14.0
 # A tenth per notch, which is what a terminal's ctrl-+ does. Steps rather than
 # a fixed list: the cell is a float here, so there is nothing to snap to.
 ZOOM_STEP = 1.1
+# Notches closer together than this add up on the cell just asked for - see
+# _zoom_by. The window takes its new size a frame or two after it is asked (4
+# ms, measured on the virtual screen); a key held down repeats every 30 to 40
+# ms and a wheel spun is faster still, while two presses are 150 ms apart.
+ZOOM_HOLD = 0.1
 # How far the machine line is dropped inside its own row, in Pango units
 # (1024 to the point). The grid cannot give it a row of its own - every line
 # is exactly one cell tall - but Pango can move the glyphs within a line
@@ -206,7 +212,7 @@ ZOOM_PATH = os.path.join(frame.STATE_DIR, "window.json")
 # it, and the "Versions" section of CLAUDE.md says what each one changed.
 # Numbered from 1.0.2 on (2026-09-30); the two before it were numbered after
 # the fact.
-VERSION = "2.9.6"
+VERSION = "2.9.7"
 
 # The GTK application id. Also the name of the menu entry and of the icon:
 # on Wayland that name is how KWin ties the window to both.
@@ -417,6 +423,7 @@ class Window(Gtk.ApplicationWindow):
         # the last session before the first frame, so the window opens at the
         # size it was left at rather than at the default and then jumping.
         self.zoom = _load_zoom()
+        self._zoomed_at = 0.0                    # time.monotonic() of the last notch
         # Which drawing: "boxes" at every launch, then "v" goes round
         # box.VIEWS. Not kept between launches - see box.DEFAULT_VIEW.
         self.view = box.DEFAULT_VIEW
@@ -589,12 +596,25 @@ class Window(Gtk.ApplicationWindow):
     def _zoom_by(self, factor):
         """One notch from where the drawing actually stands.
 
-        From `self.cell` and not from `self.zoom`: a window that was pulled
-        larger by hand has a cell nothing asked for, and a first ctrl-+ that
-        jumped back to the last zoomed figure would undo that resize instead
-        of adding to it.
+        From the cell the window holds and not from `self.zoom`: a window
+        pulled smaller by hand, or refused the room a zoom asked for - under a
+        konsole the width is the konsole's - draws below its zoom. Counted
+        from the zoom, which it was until 2.9.7, a ctrl-+ there undid the
+        resize instead of adding to it, and a ctrl-- made the text *bigger*:
+        10.5, then 18.6, measured on a window zoomed to 20.5 and pulled in.
+
+        Two cases count from the zoom all the same. Right after another notch
+        the window has not had the time to take the size it was asked for, and
+        what it holds is the size before: a key held down would lose notches.
+        And a window that holds its zoom holds it to the pixel, a hair off: a
+        notch in and a notch out would not come back to the same size.
         """
-        self._zoom_to((self.zoom or self.cell) * factor)
+        cell = self._fit()
+        if self.zoom and (abs(cell - self.zoom) < 0.02 * self.zoom
+                          or time.monotonic() - self._zoomed_at < ZOOM_HOLD):
+            cell = self.zoom
+        self._zoom_to(cell * factor)
+        self._zoomed_at = time.monotonic()
 
     def _zoom_to(self, cell):
         """`cell` None goes back to "whatever fits", at the default size."""

@@ -818,8 +818,11 @@ qu'on le redemande.
   - Le `ScrolledWindow` est sans barres, exprès.
 - **Le zoom est un plafond sur la cellule.**
   - `_fit` prend `min(ce qui tient, zoom)`.
-  - Un cran vaut ×1,1 (`ZOOM_STEP`), et part de `self.cell`, pas de
-    `self.zoom`.
+  - Un cran vaut ×1,1 (`ZOOM_STEP`), et part de la cellule que la fenêtre
+    tient (`_fit`), pas de `self.zoom` : dans une fenêtre rétrécie à la main,
+    `Ctrl -` agrandissait le texte avant 2.9.7. Des crans à moins de
+    `ZOOM_HOLD` (0,1 s) l'un de l'autre s'ajoutent : la fenêtre n'a pas encore
+    pris la taille du précédent, et une touche tenue en perdrait.
   - Il est gardé dans `window.json`, **pas dans `box.conf`**, qui est le
     fichier de l'utilisateur.
   - **`DEFAULT_CELL = 14`** depuis 2.3.2 (18 avant, « trop grand »).
@@ -1167,7 +1170,7 @@ facultative »).
 ## Vérifier une modification
 
 ```sh
-tests/check.sh                       # syntaxe, métadonnées KWin, installation (43), banc KWin (98), banc fenêtre (331), shellcheck
+tests/check.sh                       # syntaxe, métadonnées KWin, installation (43), banc KWin (98), banc fenêtre (335), shellcheck
 BENCH_OUT=<fichier> tests/check.sh   # garde les lignes du banc de fenêtre, chaque ok avec ce qu'il a lu
 ./install.sh                         # idempotent, vérifie KWin
 ```
@@ -1257,7 +1260,7 @@ raison doit apparaître **une fois** dans `window.log`.
 **Le journal** est le seul endroit où une fenêtre qui démarre mal laisse une
 trace.
 
-- Il dit `started (2.9.6)` à l'ouverture.
+- Il dit `started (2.9.7)` à l'ouverture.
 - `stopped (0): window closed` pour le bouton, alt-F4 ou la barre des tâches
   (tout `close-request`).
 - `stopped (0): SIGTERM` pour `kill`, `install.sh` ou `uninstall.sh`.
@@ -1294,7 +1297,8 @@ coup.
 
 | version | date | ce qui a changé |
 |---|---|---|
-| **2.9.6** | 2026-12-23 | Revue totale, et premier dépôt git. Opus 5.6 et Sonnet 5.6 dans les prix (`STATE_VERSION` 12). Une horloge qui recule ne fige plus la fenêtre. Le jeton ne suit plus une redirection. Un `sessionId` d'une autre forme n'est plus recompté à chaque frame. Vérifié avec Claude Code 2.1.357 (313 → 331). |
+| **2.9.7** | 2026-12-24 | Le zoom part de ce qui est dessiné. Dans une fenêtre rétrécie à la main, `Ctrl -` agrandissait le texte et `Ctrl +` défaisait le redimensionnement ; sous une Konsole, il fallait défaire un par un les crans que la largeur avait refusés (331 → 335). |
+| 2.9.6 | 2026-12-23 | Revue totale, et premier dépôt git. Opus 5.6 et Sonnet 5.6 dans les prix (`STATE_VERSION` 12). Une horloge qui recule ne fige plus la fenêtre. Le jeton ne suit plus une redirection. Un `sessionId` d'une autre forme n'est plus recompté à chaque frame. Vérifié avec Claude Code 2.1.357 (313 → 331). |
 | 2.9.5 | 2026-12-20 | Revue totale. Un jeton Claude expiré se dit une fois au journal (il empêchait tout rafraîchissement du quota sans laisser de trace). `uninstall.sh` passe shellcheck 0.12 (SC2115). Le zoom gardé dans `window.json` est arrondi au millième. Vérifié avec Claude Code 2.1.353, KWin 6.8.4, rtk 1.4.0 (307 → 313). |
 | 2.9.4 | 2026-11-29 | Revue totale et ménage. Un seul document, où sont fondus README, CHANGELOG, HISTORIQUE et CLAUDE.md. `package.sh` l'embarque toujours ; `--with-notes` retiré. Code mort retiré : `box.to_pango`, `frame._HW_NEW`, `render.Line.runs`. Bancs 43 / 98 / 307. |
 | 2.9.3 | 2026-11-28 | Un disque qui ne répond plus ne gèle plus la fenêtre (disques sur des fils). Le banc de fenêtre imprime au fil de l'eau (297 → 307). Vérifié avec Claude Code 2.1.332 et KWin 6.8.3. |

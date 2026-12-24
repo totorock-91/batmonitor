@@ -1428,6 +1428,28 @@ def main():
             w._zoom_by(1.0 / ZOOM_STEP)
         check("zoom out stops at MIN_CELL", w.zoom, MIN_CELL)
 
+        note("-- a notch starts from what is drawn, not from a zoom above it --")
+        # Nothing here runs the main loop, so the window keeps its size
+        # whatever it is asked: a window pulled in by hand, or refused the
+        # room, is exactly that (2.9.7). `_zoomed_at` at nought is a last
+        # notch long gone.
+        w.zoom, w._zoomed_at = MAX_CELL, 0.0
+        drawn = w._fit()
+        w._zoom_by(1.0 / ZOOM_STEP)
+        check("zoom out makes the text smaller", (w.zoom < drawn, w.cell < drawn),
+              (True, True))
+        w.zoom, w._zoomed_at = MAX_CELL, 0.0
+        w._zoom_by(ZOOM_STEP)
+        check("zoom in is a tenth over it", round(w.zoom / drawn, 3), round(ZOOM_STEP, 3))
+        w._zoom_by(ZOOM_STEP)
+        check("two notches in a row add up", round(w.zoom / drawn, 3),
+              round(ZOOM_STEP ** 2, 3))
+        held = round(drawn * 1.005, 3)
+        w.zoom, w._zoomed_at = held, 0.0
+        w._zoom_by(ZOOM_STEP)
+        check("a zoom held to the pixel counts from itself", w.zoom,
+              round(held * ZOOM_STEP, 3))
+
         note("-- ctrl-0 gives it back to the window --")
         w._zoom_to(None)
         check("no zoom", w.zoom, None)

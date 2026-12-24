@@ -1161,7 +1161,6 @@ def fetch_quota():
     token, plan = _read_token()
     if not token:
         return None
-    retry_after = None
     request = urllib.request.Request(QUOTA_URL, headers={
         "Content-Type": "application/json",
         "User-Agent": "batmonitor (claude-code usage box)",
@@ -2093,7 +2092,6 @@ def collect(now=None):
     quota = current_quota(now)
     token_expiry = _token_expires_at()
 
-    buckets = state.get("buckets") or {}
     meta = state.get("meta") or {}
     blocks = _blocks_for(state)
 
