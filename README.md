@@ -44,7 +44,8 @@ batmonitor --version
 ```
 
 - **D'abord** : `git clone https://github.com/totorock-91/batmonitor.git`, puis
-  `cd batmonitor && ./install.sh`. Depuis une archive de `package.sh` :
+  `cd batmonitor && ./install.sh`. Depuis l'archive d'une
+  [release](https://github.com/totorock-91/batmonitor/releases) (celle de `package.sh`) :
   `unzip batmonitor-<version>.zip`, puis
   `cd batmonitor-<version> && ./install.sh`.
 - **Pour essayer sans toucher à une installation** :
@@ -1286,7 +1287,8 @@ trace.
 Une version qui se livre monte `VERSION` (dans `src/bin/batmonitor` ; lu par
 `install.sh` et `package.sh`, affiché par `--version` et dans la ligne
 `started`) et ajoute ici sa ligne ; une fois commitée, elle prend son étiquette
-git (`v2.9.6` est la première). Avant 1.0.2, rien n'était numéroté ; 1.0.0
+git (`v2.9.6` est la première) et sa release GitHub, avec l'archive de
+`package.sh`. Avant 1.0.2, rien n'était numéroté ; 1.0.0
 et 1.0.1 sont les archives du 2026-09-22 et du 2026-09-28, numérotées après
 coup.
 
