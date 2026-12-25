@@ -54,7 +54,7 @@ LAST_NATURAL = None
 # The cpu sits at half a second rather than a tenth on purpose: its frequency
 # does change ten times a second, and watching it do so is watching noise.
 #
-# This is a cache with a clock, not one of the per-process caches CLAUDE.md
+# This is a cache with a clock, not one of the per-process caches README.md
 # warns about: every entry has an age and is thrown away on it.
 GPU_TTL = 0.2
 CPU_TTL = 0.5
@@ -665,7 +665,7 @@ _GRAPH_JIFFIES = None
 # The view the history was taken for. The graph view samples nothing, so a
 # history kept across a switch came back with the points from before it glued
 # to the new ones, the time in between missing from the drawing. Emptied on
-# every switch instead, as CLAUDE.md always said it was (made so 2026-10-01,
+# every switch instead, as README.md always said it was (made so 2026-10-01,
 # asked for).
 _HISTORY_VIEW = None
 # A gap this long between two points starts the history again, as a switch

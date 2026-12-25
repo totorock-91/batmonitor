@@ -50,7 +50,7 @@ else
 fi
 
 # KWin indexes the script through this file, and without KPackageStructure it
-# is never loaded while kwinrc says it is enabled (see CLAUDE.md).
+# is never loaded while kwinrc says it is enabled (see README.md).
 if "$PY" -c '
 import json, sys
 m = json.load(open("src/kwin/metadata.json"))

@@ -4,7 +4,7 @@ Everything here is pure computation over numbers and strings - no procfs, no
 sysfs, no tmux, no process ever spawned - so what a box looks like can be
 changed, and reasoned about, without going near where its figures came from.
 
-A caller supplies the figures; this decides how they look. The entry points
+A caller supplies the figures; this decides how they look. The entry point
 is `render_stats_box` (a graph filling a box with a block of meters floating
 on top - btop's cpu box construction), which returns one markup string per
 terminal row. (`render_stat_rows_box`, the same rows without the floating

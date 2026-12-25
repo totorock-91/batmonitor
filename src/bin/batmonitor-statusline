@@ -66,11 +66,13 @@ def context(doc):
 
     The window already counts the tokens a session carries - from the
     transcript, the same three counts Claude Code adds up - and what it cannot
-    know is what they are a share of: the model's context window, 200k or a
-    million, which nothing on disk says. Claude Code states it here, per
-    session, so the window can draw the share Claude Code itself computes:
-    round(context / size * 100). The percentage is written too, for reading
-    by hand.
+    know is what they are a share of, which nothing on disk says. It is not
+    the model's window, 200k or a million, since Claude Code 2.1.336, but the
+    size it compacts the conversation at. That size is not given either; the
+    percentage and the tokens it was made from are, and the window works it
+    out of the two (claude_usage._window_size) to draw the share Claude Code
+    itself computes. The model's window goes along for a session that has no
+    percentage yet.
     """
     sid = doc.get("session_id")
     window = doc.get("context_window")
@@ -82,8 +84,19 @@ def context(doc):
     size = window.get("context_window_size")
     if not isinstance(size, (int, float)) or isinstance(size, bool) or size <= 0:
         return
-    write(os.path.join(CONTEXT_DIR, sid + ".json"),
-          {"at": time.time(), "size": size, "pct": window.get("used_percentage")})
+    path = os.path.join(CONTEXT_DIR, sid + ".json")
+    # The three counts the percentage is made of, and not the total beside
+    # them, which added up the whole conversation on older versions.
+    usage = window.get("current_usage")
+    counts = [usage.get(k) if isinstance(usage, dict) else None for k in
+              ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]
+    tokens = sum(n for n in counts if isinstance(n, int))
+    # None before the first reply, and none again from a /compact to the reply
+    # after it: what was said before stands until there is something newer.
+    if not tokens and os.path.exists(path):
+        return
+    write(path, {"at": time.time(), "size": size, "tokens": tokens,
+                 "pct": window.get("used_percentage")})
     # One file per conversation, so they pile up; dropped past the eight days
     # the window keeps anything for (KEEP_DAYS). A listing of a few dozen
     # names, after the write, is nothing next to starting python.

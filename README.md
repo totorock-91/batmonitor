@@ -104,8 +104,9 @@ batmonitor --version
 
 ### Prérequis et portabilité
 
-Une seule exigence : un python3 avec PyGObject et GTK ≥ 4.12. Sans lui,
-`install.sh` s'arrête.
+Une seule exigence : un python3 avec PyGObject et GTK 4, en 4.12 ou plus. Sans
+GTK 4, `install.sh` s'arrête ; avec un GTK plus ancien que 4.12, il prévient et
+continue.
 
 | système | commande |
 |---|---|
@@ -223,7 +224,7 @@ autre programme peut le lire. Garder ce chemin et ses clés : `at`, puis
 
 | chemin | contenu |
 |---|---|
-| `~/.local/state/batmonitor/claude-usage.json` | le scan des transcripts (offsets, compteurs, échantillons), `STATE_VERSION` 12 ; écrit toutes les 30 s (`SAVE_SECONDS`) et à la sortie |
+| `~/.local/state/batmonitor/claude-usage.json` | le scan des transcripts (offsets, compteurs, échantillons), `STATE_VERSION` 13 ; écrit toutes les 30 s (`SAVE_SECONDS`) et à la sortie |
 | `…/claude-quota.json` | la dernière réponse de `/usage`, et la pause en cours |
 | `…/claude-live.json`, `…/context/` | écrits par notre status line, donc absents si une autre est en place |
 | `…/window.json` | `cell` (le zoom) et `open_with_claude`. Plus la vue : une clé `view` restée est effacée |
@@ -483,6 +484,11 @@ relaie `SUSPENDED` qu'à la minimisation.
   n'a jamais répondu). **Aucun second fil tant que le premier attend.** Le
   journal dit `not answering` puis `answering again`, une fois chacun.
 - Un fil n'est pas un sous-processus.
+- **Un point de montage se lit comme le noyau l'écrit** (2.9.8) : espace,
+  tabulation, saut de ligne et `\` y sont en octal (`\040`), et le reste tel
+  quel, UTF-8 ou non. Un nom avec un `\` ou une espace insécable n'avait pas
+  de ligne ; un nom qui n'est pas de l'UTF-8 faisait disparaître tous les
+  disques.
 - `read_disks()` reste d'un seul tenant pour qui n'est pas la fenêtre.
 - **Pas de partages réseau** : un NFS mort bloque dans le noyau. Il faudrait
   les lire dans un enfant avec un délai ; ici, il n'y a pas d'enfant.
@@ -594,6 +600,8 @@ jumeau de `frame.log`), avec le statut, la pause, et qui l'a décidée :
      de l'appel. Elle affiche `context N%`
      (`context_window.used_percentage`), ou `context 0%` avant la première
      réponse.
+   - Elle écrit aussi `context/<session_id>.json`, dont la fenêtre tire la
+     barre de la session (« Les lignes Claude »).
    - `_adopt_live()` reprend le fichier s'il est plus récent que le cache,
      pas du futur, et vieux de moins de dix minutes. Il ne remplace que les
      deux fenêtres, et garde crédits, plan et pause. En travail : zéro
@@ -823,6 +831,11 @@ qu'on le redemande.
     `Ctrl -` agrandissait le texte avant 2.9.7. Des crans à moins de
     `ZOOM_HOLD` (0,1 s) l'un de l'autre s'ajoutent : la fenêtre n'a pas encore
     pris la taille du précédent, et une touche tenue en perdrait.
+  - **La molette se compte en crans entiers** (`DISCRETE`, 2.9.8) : GTK
+    additionne les morceaux. Une molette haute résolution envoie un cran en
+    huit événements, un pavé tactile soixante par seconde ; à un pas par
+    événement, un seul cran menait le texte de 14 à 30. Au pavé, un cran vaut
+    dix pixels de glissement, la règle de GTK et de Qt.
   - Il est gardé dans `window.json`, **pas dans `box.conf`**, qui est le
     fichier de l'utilisateur.
   - **`DEFAULT_CELL = 14`** depuis 2.3.2 (18 avant, « trop grand »).
@@ -977,6 +990,14 @@ HTML, jamais les glyphes.
   Code.**
   - `round((input + cache_write + cache_read) / taille × 100)`, borné à 100,
     arrondi au demi supérieur comme `Math.round` (`frame.context_share`).
+  - **La taille est celle à laquelle Claude Code compacte, pas celle du
+    modèle** (2.9.8). Depuis 2.1.336, son `used_percentage` se rapporte à la
+    fenêtre d'auto-compactage : 400 k par défaut pour un modèle d'un million,
+    ou ce que dit `/autocompact`. Il ne donne pas cette taille, mais le
+    pourcentage et les jetons dont il est fait : `_window_size` la tire des
+    deux. Avant, la barre disait 12 % quand Claude Code disait 30 %.
+  - Après un `/compact`, il n'annonce plus de jetons jusqu'à la réponse
+    suivante : le dernier chiffre connu reste.
   - **Prise sur le dernier tour de la réponse** (2.9.2, `_reading`, pour les
     sessions comme pour les agents). Une réponse qui a consulté l'advisor
     détaille ses tours dans `usage.iterations`, et le niveau du haut somme
@@ -984,9 +1005,9 @@ HTML, jamais les glyphes.
   - Claude Code prend le dernier tour qui n'est ni `advisor_message` ni
     `compaction`, s'il est `message` ou `fallback_message` avec ses quatre
     comptes valides. Sinon, le niveau du haut.
-  - La taille de la fenêtre (200 k ou un million) vient de
-    `context/<session_id>.json`, écrit par notre status line et élagué après
-    huit jours.
+  - Tout cela vient de `context/<session_id>.json`, écrit par notre status
+    line et élagué après huit jours. Sans pourcentage encore, c'est la fenêtre
+    du modèle.
   - Sans taille à elle, une session emprunte celle de la dernière à avoir
     répondu (`_latest_window_size`). **Sans aucune taille nulle part, pas de
     barre** : c'est ce qui arrive quand la status line n'est pas la nôtre.
@@ -1002,9 +1023,18 @@ HTML, jamais les glyphes.
     ne bouge qu'au tour d'une conversation, alors que le statut dit quelle
     session travaille. Ne pas le retenter.
   - Pour déboguer : ce cumul est par conversation (`sessionId`), sans les
-    relectures de cache, borné à `KEEP_DAYS` (8). **Une réponse y est
-    comptée une fois** : Claude Code écrit une ligne par bloc de contenu en
-    répétant `usage`, d'où le `message_id == last_id` du scan.
+    relectures de cache, borné à `KEEP_DAYS` (8).
+- **Une réponse est comptée une fois**, partout (Burn, coût, graphe) :
+  - Claude Code écrit une ligne par bloc de contenu en répétant `usage`, d'où
+    le `message_id == last_id` du scan ;
+  - **et une fois quel que soit le nombre de transcripts qui la portent**
+    (2.9.8). Une conversation bifurquée (`--fork-session`) commence par une
+    copie de l'autre : mêmes identifiants, mêmes heures, autre `sessionId`.
+    Recomptée, elle doublait certains blocs et faisait un pic au graphe. De
+    même pour un dossier de projet renommé ;
+  - chaque minute garde donc la fin des identifiants qu'elle a comptés
+    (`IDS`, `ID_TAIL`), et les oublie avec elle. Le contexte et le modèle
+    d'une copie sont lus quand même : ce sont ceux de sa conversation.
 
 **Sous une session, une ligne par sous-agent en cours, et par shell vivant
 depuis 3 s** (`└ Explore … busy`).
@@ -1015,11 +1045,19 @@ depuis 3 s** (`└ Explore … busy`).
 - **Un agent est fini** quand son `.meta.json` dit `finished`,
   `stoppedByUser` ou `sweptByStop` (`_AGENT_DONE`, 2.9.1, lu dans le binaire
   2.1.330).
-  - Un réveil par SendMessage retire `finished`. Ce cas n'a pas encore été vu
-    sur un agent vivant.
+  - **Arrêté par Claude lui-même (TaskStop), son meta ne dit rien** : c'est
+    la dernière ligne de son transcript qui le dit, `[Request interrupted by
+    user…` (`_INTERRUPTED`, 2.9.8). Avant, il restait `busy` dix minutes, et
+    sa session avec lui.
+  - **Réveillé par SendMessage**, il perd `finished` et reçoit une ligne
+    `user` après son dernier mot : il travaille, même si sa réponse tarde
+    (2.9.8 ; avant, pas de ligne jusque-là).
   - Sa lecture est en cache sur le transcript **et** sur le meta.
   - Les replis : la dernière ligne `assistant` en `stop_reason: end_turn`,
     puis `AGENT_STALE_SECONDS` (10 min) de silence.
+  - Vus sur des agents vivants avec 2.1.358 : fini, réveillé, arrêté par
+    Claude. `stoppedByUser` et `sweptByStop` n'ont été lus que dans le
+    binaire.
   - Sa barre : son contexte, rapporté à la fenêtre de **sa session**.
 - **Un shell** n'est compté que s'il porte le wrapper de l'outil Bash
   (`sh -c '… eval '<commande>' …'`) : ni les serveurs MCP ni les hooks.
@@ -1030,7 +1068,9 @@ depuis 3 s** (`└ Explore … busy`).
     - un script par son nom (`└ lancer.sh`) ;
     - `python3 -m pytest` devient `pytest` ;
     - un enveloppeur (`timeout`, `nice`, `env`, `rtk`) par ce qu'il lance ;
-    - un sous-shell forké est traversé ;
+    - un sous-shell forké est traversé, comme un shell qui reçoit son code
+      (`bash -c '…'`). Jusqu'à 2.9.8, le premier ne l'était qu'au banc, et la
+      ligne disait `bash -c source /…` ;
     - à défaut, le texte de la commande sans `cd …`, sans `NOM=valeur` ni
       chemin absolu (`_script_label`).
   - Sa barre : le cpu de tout son arbre, en % d'un cœur (`--%` la première
@@ -1051,9 +1091,9 @@ depuis 3 s** (`└ Explore … busy`).
 - Claude Code écrit son cache **à 1 h**, au double de l'entrée.
 - L'inférence US compte ×1,1, la recherche web 0,01 $.
 - **Un nouveau modèle se paie ici** : l'ajouter à `PRICING`, et monter
-  `STATE_VERSION` (12) pour tout recompter. Oublié, il est chiffré au tarif
+  `STATE_VERSION` (13) pour tout recompter. Oublié, il est chiffré au tarif
   par défaut (5 $ / 25 $).
-- **Revérifié le 2026-12-23** : chaque taux (entrée, sortie, deux écritures,
+- **Revérifié le 2026-12-25** : chaque taux (entrée, sortie, deux écritures,
   relecture, rapide, Haiku 5.5 long) est celui de la page officielle
   `platform.claude.com/docs/en/about-claude/pricing`, que le serveur de
   documentation Claude sert. Elle ne liste plus Claude 3, ni le mode rapide
@@ -1170,7 +1210,7 @@ facultative »).
 ## Vérifier une modification
 
 ```sh
-tests/check.sh                       # syntaxe, métadonnées KWin, installation (43), banc KWin (98), banc fenêtre (335), shellcheck
+tests/check.sh                       # syntaxe, métadonnées KWin, installation (45), banc KWin (98), banc fenêtre (361), shellcheck
 BENCH_OUT=<fichier> tests/check.sh   # garde les lignes du banc de fenêtre, chaque ok avec ce qu'il a lu
 ./install.sh                         # idempotent, vérifie KWin
 ```
@@ -1252,6 +1292,21 @@ rows, cols, n = box.build(0, 'boxes')
 print('\n'.join(html.unescape(re.sub('<[^>]+>', '', r)).replace(' ', ' ') for r in rows))"
 ```
 
+**Le vrai Claude Code se joue hors ligne** (2.9.8). Les bancs jouent ce qu'on
+sait de ses fichiers ; ceci montre ce qu'il écrit. C'est ce qui a trouvé la
+barre de contexte et les agents réveillés ou arrêtés.
+
+- `bwrap --unshare-all` : pas de réseau, un `HOME` jetable où batmonitor est
+  installé (`install.sh --no-apply`), le binaire `claude` en lecture seule.
+- Dedans, un petit serveur sur `127.0.0.1` répond à `/v1/messages` en SSE, avec
+  les `usage` et les appels d'outils qu'on veut. `ANTHROPIC_BASE_URL` le
+  désigne ; la clé est inventée, et approuvée dans `~/.claude.json`.
+- `claude` tourne dans un `pty`. On compare ce qu'il passe à sa status line et
+  ce que rend `frame.extra_stats(collect())`.
+- À jouer : une réponse, un shell, un agent (fini, réveillé, arrêté), une
+  autorisation, `/compact`, `/clear`, `--resume … --fork-session`.
+- Ces fichiers d'essai n'ont pas été gardés dans le projet.
+
 **La dégradation.** Neutraliser une lecture (`read_gpu_info`,
 `read_cpu_info` ou `read_meminfo`, remplacée par une fonction qui lève) : la
 frame doit sortir **entière**, privée de la seule partie concernée, et la
@@ -1260,7 +1315,7 @@ raison doit apparaître **une fois** dans `window.log`.
 **Le journal** est le seul endroit où une fenêtre qui démarre mal laisse une
 trace.
 
-- Il dit `started (2.9.7)` à l'ouverture.
+- Il dit `started (2.9.8)` à l'ouverture.
 - `stopped (0): window closed` pour le bouton, alt-F4 ou la barre des tâches
   (tout `close-request`).
 - `stopped (0): SIGTERM` pour `kill`, `install.sh` ou `uninstall.sh`.
@@ -1297,7 +1352,8 @@ coup.
 
 | version | date | ce qui a changé |
 |---|---|---|
-| **2.9.7** | 2026-12-24 | Le zoom part de ce qui est dessiné. Dans une fenêtre rétrécie à la main, `Ctrl -` agrandissait le texte et `Ctrl +` défaisait le redimensionnement ; sous une Konsole, il fallait défaire un par un les crans que la largeur avait refusés (331 → 335). |
+| **2.9.8** | 2026-12-25 | Revue totale, avec le vrai Claude Code joué hors ligne. Une réponse copiée dans un autre transcript (conversation bifurquée) n'est plus comptée deux fois : Burn, coût et graphe étaient trop hauts (`STATE_VERSION` 13). La barre d'une session redit le pourcentage de Claude Code, rapporté depuis 2.1.336 à la fenêtre d'auto-compactage. Un agent réveillé a sa ligne aussitôt ; un agent arrêté par Claude ne reste plus `busy` dix minutes. Les shells à sous-shell sont nommés. La molette zoome d'un cran par cran. Disques aux noms inhabituels, prix des identifiants datés d'Opus 4 et Sonnet 4. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 43 → 45, fenêtre 335 → 361). |
+| 2.9.7 | 2026-12-24 | Le zoom part de ce qui est dessiné. Dans une fenêtre rétrécie à la main, `Ctrl -` agrandissait le texte et `Ctrl +` défaisait le redimensionnement ; sous une Konsole, il fallait défaire un par un les crans que la largeur avait refusés (331 → 335). |
 | 2.9.6 | 2026-12-23 | Revue totale, et premier dépôt git. Opus 5.6 et Sonnet 5.6 dans les prix (`STATE_VERSION` 12). Une horloge qui recule ne fige plus la fenêtre. Le jeton ne suit plus une redirection. Un `sessionId` d'une autre forme n'est plus recompté à chaque frame. Vérifié avec Claude Code 2.1.357 (313 → 331). |
 | 2.9.5 | 2026-12-20 | Revue totale. Un jeton Claude expiré se dit une fois au journal (il empêchait tout rafraîchissement du quota sans laisser de trace). `uninstall.sh` passe shellcheck 0.12 (SC2115). Le zoom gardé dans `window.json` est arrondi au millième. Vérifié avec Claude Code 2.1.353, KWin 6.8.4, rtk 1.4.0 (307 → 313). |
 | 2.9.4 | 2026-11-29 | Revue totale et ménage. Un seul document, où sont fondus README, CHANGELOG, HISTORIQUE et CLAUDE.md. `package.sh` l'embarque toujours ; `--with-notes` retiré. Code mort retiré : `box.to_pango`, `frame._HW_NEW`, `render.Line.runs`. Bancs 43 / 98 / 307. |

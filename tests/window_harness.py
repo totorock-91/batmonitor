@@ -183,6 +183,80 @@ def scan_checks():
         shutil.rmtree(claude, ignore_errors=True)
 
 
+def copied_reply_checks():
+    """A reply is counted once, whichever transcripts carry it (2.9.8): a
+    conversation that is branched starts on a copy of the first one's history,
+    hours included and under a session id of its own, and a project's folder
+    renamed or a transcript written anew are read from their first line."""
+    note("-- transcripts: a reply copied to another one is counted once --")
+    claude = tempfile.mkdtemp(prefix="batmonitor-claude-")
+    saved = (claude_usage.CLAUDE_DIR, claude_usage.STATE_PATH, claude_usage._CACHED_STATE)
+    project = os.path.join(claude, "projects", "-bench")
+    os.makedirs(project)
+    now = time.time()
+    state = {"v": claude_usage.STATE_VERSION, "buckets": {}, "files": {}}
+
+    def reply(n, sid, context=1000, **message):
+        return json.dumps({
+            "type": "assistant", "sessionId": sid,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 3600)),
+            "message": dict({"id": "msg_01bench%06d" % n, "model": "claude-opus-5-5",
+                             "usage": {"input_tokens": 10, "output_tokens": 5,
+                                       "cache_read_input_tokens": context,
+                                       "cache_creation_input_tokens": 0}}, **message)}) + "\n"
+
+    def write(name, *lines):
+        # In place of whatever was there, so another file each time.
+        path = os.path.join(project, name + ".jsonl")
+        with open(path + ".tmp", "w") as fh:
+            fh.writelines(lines)
+        os.replace(path + ".tmp", path)
+
+    def counted():
+        claude_usage._LISTED = (-claude_usage.LIST_TTL, [])
+        claude_usage._DORMANT.clear()
+        claude_usage._scan(state, time.time())
+        slots = state["buckets"].values()
+        return (sum(slot[claude_usage.MSGS] for slot in slots),
+                sum(slot[claude_usage.CREAD] for slot in slots))
+
+    try:
+        claude_usage.CLAUDE_DIR = claude
+        write("s1", reply(1, "s1"), reply(2, "s1"))
+        check("two replies of one minute are two", counted(), (2, 2000))
+        write("s2", reply(1, "s2"), reply(2, "s2", 4000))
+        check("branched: the history copied is not spent again", counted(), (2, 2000))
+        check("the branch's own context is read off it all the same, and nothing "
+              "counted as its own", (state["sessions"]["s2"][2], state["sessions"]["s2"][0]),
+              (4010, 0))
+        write("s2", reply(1, "s2"), reply(2, "s2", 4000), reply(3, "s2"))
+        check("what the branch goes on to say is", counted(), (3, 3000))
+        write("s1", reply(1, "s1"), reply(2, "s1"), "\n")
+        check("a transcript written anew: counted once", counted(), (3, 3000))
+        os.rename(project, project + "-renamed")
+        project += "-renamed"
+        check("its folder renamed: counted once", counted(), (3, 3000))
+        # What was counted is in the file the scan is kept in, or the first
+        # window opened after a branch would count the copy.
+        claude_usage.STATE_PATH = os.path.join(claude, "state.json")
+        claude_usage._save_state(state)
+        claude_usage._CACHED_STATE = None
+        state = claude_usage._load_state()
+        write("s3", reply(3, "s3"), reply(1, "s3"))
+        check("known after a restart too", counted(), (3, 3000))
+        write("s4", reply(0, "s4", id=None), reply(0, "s4", id=None), reply(0, "s4", id=["x"]))
+        check("a reply with no id to know it by is counted as it comes", counted(), (6, 6000))
+        row = [0] * claude_usage.FIELDS
+        check("a kept scan without the ids is read again from the transcripts",
+              [claude_usage._usable({"v": claude_usage.STATE_VERSION, "buckets": {"1": r}})
+               for r in (row + [""], row, row + [None])], [True, False, False])
+    finally:
+        claude_usage.CLAUDE_DIR, claude_usage.STATE_PATH, claude_usage._CACHED_STATE = saved
+        claude_usage._DORMANT.clear()
+        claude_usage._LISTED = (-claude_usage.LIST_TTL, [])
+        shutil.rmtree(claude, ignore_errors=True)
+
+
 def context_size_checks():
     """The size a session without one borrows (claude_usage.
     _latest_window_size): the newest file's, and worked out again only when
@@ -220,6 +294,23 @@ def context_size_checks():
         check("a newer file, the newer size", claude_usage._latest_window_size(), 1000000)
         os.remove(os.path.join(ctx, "b.json"))
         check("and back when it goes", claude_usage._latest_window_size(), 500000)
+        # As Claude Code 2.1.358 gives them on a model of a million tokens: its
+        # percentage is of the 400k it compacts at, and the bar says the same.
+        said = ((120000, 30), (121500, 30), (187000, 47), (260000, 65), (450000, 100))
+        read = []
+        for n, (tokens, percent) in enumerate(said):
+            with open(os.path.join(ctx, "c%d.json" % n), "w") as fh:
+                json.dump({"at": now, "size": 1000000, "tokens": tokens, "pct": percent}, fh)
+            read.append(frame.context_share(tokens, claude_usage._window_size("c%d" % n)))
+        check("the bar is the percentage Claude Code gives", read,
+              [float(percent) for _, percent in said])
+        odd = []
+        for n, fields in enumerate(({"tokens": 0, "pct": None}, {"pct": 54}, {"tokens": 900, "pct": 0},
+                                    {"tokens": "9", "pct": 5}, {"tokens": 9, "pct": True})):
+            with open(os.path.join(ctx, "d%d.json" % n), "w") as fh:
+                json.dump(dict(fields, at=now, size=200000), fh)
+            odd.append(claude_usage._window_size("d%d" % n))
+        check("no percentage to go by: the model's window", odd, [200000] * 5)
     finally:
         claude_usage.CONTEXT_DIR = saved
         claude_usage._LATEST_SIZE = None
@@ -365,16 +456,25 @@ def shell_label_checks():
     check("a line continuation is no character",
           claude_usage._shell_command(["bash", "-c", "eval 'S=\\\n/x && ls'"]),
           "S=/x && ls")
+    age, claude_usage.SHELL_MIN_AGE = claude_usage.SHELL_MIN_AGE, 0.0
     for what, command, want in (
             ("the program the shell runs", "cd /tmp && sleep 3; true", "sleep 3"),
             ("through a wrapper", "timeout 9 sleep 3; true", "sleep 3"),
-            ("through a subshell", "(sleep 3; true) | cat", "sleep 3")):
+            ("through a subshell", "(sleep 3; true) | cat", "sleep 3"),
+            ("through a shell given its code", 'timeout 9 bash -c "x=1; sleep 3; true"',
+             "sleep 3"),
+            ("and that code when it runs nothing", 'bash -c "cd /tmp; read -t 3 x < <(:); '
+             'while :; do :; done"', "read -t 3 x < <(:); while :; do :; done")):
         script = "eval '%s'" % command
         shell = subprocess.Popen(["bash", "-c", script], start_new_session=True)
         try:
             got = None
             for _ in range(40):                  # until the child is up
-                got = claude_usage._running_label(shell.pid, ["bash", "-c", script])
+                # As the window asks, from the session's process down: called
+                # on a command line written out here, the label passed while
+                # every subshell read "bash -c …" on screen (2.9.8).
+                got = next((row["command"] for row in claude_usage._shells(
+                    os.getpid(), time.time()) if row["pid"] == shell.pid), None)
                 if got == want:
                     break
                 time.sleep(0.05)
@@ -394,6 +494,13 @@ def shell_label_checks():
                 except ProcessLookupError:
                     pass
             shell.wait()
+    claude_usage.SHELL_MIN_AGE = age
+    check("code given to a shell, and what is not",
+          [claude_usage._inline_code(argv) for argv in (
+              ["bash", "-c", "ls"], ["/bin/sh", "-ec", "ls"], ["bash", "-eo", "pipefail", "-c", "ls"],
+              ["bash", "--norc", "-c", "ls"], ["bash", "run.sh", "-c", "x"], ["bash", "-c"],
+              ["python3", "-c", "x"], ["bash"])],
+          ["ls", "ls", "ls", "ls", None, None, None, None])
     rows = frame.extra_stats({"quota": {}, "block_start": None, "series": [],
                               "burn": 0.0, "sessions": [
         {"cwd": "/a/my-weather-station", "name": "", "status": "idle",
@@ -611,6 +718,8 @@ def price_checks():
                                ("claude-opus-5-6", "fast", 8000000),
                                ("claude-sonnet-5-6", "", 2000000),
                                ("claude-sonnet-4-5-20250929", "", 3000000),
+                               ("claude-sonnet-4-20250514", "", 3000000),
+                               ("claude-opus-4-20250514", "", 15000000),
                                ("a-model-nobody-priced", "", 5000000)):
         check("input, %s%s" % (model, " fast" if speed else ""), cost_of(one, model, speed), want)
     check("haiku 5.5 up to 100K of prompt", cost_of({"input_tokens": 100000},
@@ -753,6 +862,27 @@ def disk_checks():
         box._READINGS.pop("disks", None)
 
 
+def mount_checks():
+    """Mount points as the kernel writes them: a space, a tab, a newline and
+    a backslash as octal, every other byte as it is (2.9.8)."""
+    note("-- disks: a mount point's name, whatever is in it --")
+    table = os.path.join(CONFIG, "mounts")
+    names = (b"two\\040words", b"a\\011tab", b"a\\012line", b"back\\134slash",
+             b"back\\134040", "Disque\u00a0dur".encode(), b"latin-\xe9")
+    with open(table, "wb") as fh:
+        fh.write(b"proc /proc proc rw 0 0\n/dev/loop0 /snap squashfs ro 0 0\n")
+        for n, name in enumerate(names):
+            fh.write(b"/dev/sdx%d /media/%s ext4 rw 0 0\n" % (n, name))
+    try:
+        frame.open = lambda path, *args, **more: open(table, *args, **more)
+        got = [os.fsencode(mount)[7:] for _, mount in frame.disk_mounts("")]
+    finally:
+        del frame.open
+    check("each read as it is on disk", got,
+          [b"two words", b"a\ttab", b"a\nline", b"back\\slash", b"back\\040",
+           "Disque\u00a0dur".encode(), b"latin-\xe9"])
+
+
 def burn_checks():
     """What every session has spent in the block (2026-10-26): its tokens in
     thousands on the Burn row and after "burn" in the square's border, with
@@ -812,7 +942,7 @@ def shape_checks():
               claude_usage._is_claude([b"node", b"/usr/lib/node_modules/@anthropic-ai/"
                                        b"claude-code/cli.js"]), True)
         check("a shell in a claude project is not",
-              claude_usage._is_claude([b"bash", b"-c", b"cd ~/barre-etat-claude"]), False)
+              claude_usage._is_claude([b"bash", b"-c", b"cd ~/claude-tools"]), False)
         check("nor a path under ~/.claude",
               claude_usage._is_claude([b"python3", b"/home/u/.claude/hooks/x.py"]), False)
 
@@ -982,6 +1112,33 @@ def agent_meta_checks():
         write_meta({"agentType": "Explore", "stoppedByUser": True}, base + 3)
         check("the transcript untouched", os.stat(agent).st_mtime_ns, before.st_mtime_ns)
         check("a stop written to the meta alone takes the row", running(), [])
+        # Woken again after its last word (2.9.8): the message that wakes it
+        # is a line of its own, and its next reply may be minutes away. One
+        # that only finished has nothing after that word.
+        said = {"type": "assistant", "message": {"stop_reason": "end_turn", "usage": {
+            "input_tokens": 10, "cache_read_input_tokens": 90}}}
+        stopped = [{"type": "user", "message": {"role": "user", "content": [{
+            "type": kind, "text": text, "content": text}]}} for kind, text in (
+                ("tool_result", "[Tool call not completed: your task was stopped."),
+                ("text", "[Request interrupted by user for tool use]"))]
+        for what, after, want in (
+                ("finished, on a Claude Code that writes no flag: gone", [], []),
+                ("woken by a message: running", [{"type": "user", "isMeta": True, "message": {
+                    "role": "user", "content": "look again"}}, {"type": "api-request"}],
+                 [("Explore", 100)]),
+                ("a line that is no message: still gone", [{"type": "api-request"}], []),
+                ("stopped by Claude in the middle of a tool call, which its meta file "
+                 "does not say: gone", stopped, []),
+                ("in the middle of a reply: gone", [{"type": "user", "message": {
+                    "role": "user", "content": "[Request interrupted by user]"}}], []),
+                ("and woken after that: running", stopped + [{"type": "user", "message": {
+                    "role": "user", "content": "go on"}}], [("Explore", 100)])):
+            with open(agent, "w") as fh:
+                fh.writelines(json.dumps(line) + "\n" for line in [said] + after)
+            write_meta({"agentType": "Explore"}, base + 4)
+            check(what, running(), want)
+        with open(agent, "w") as fh:
+            fh.write(json.dumps(dict(said, message=dict(said["message"], stop_reason=None))) + "\n")
         write_meta(["not", "an", "object"], base + 4)
         check("a meta of another shape: running, as before", running(), [("agent", 100)])
     finally:
@@ -1248,6 +1405,7 @@ def main():
     os.remove(ZOOM_PATH)
 
     scan_checks()
+    copied_reply_checks()
     context_size_checks()
     markup_checks()
     rtk_checks()
@@ -1255,6 +1413,7 @@ def main():
     toggle_checks()
     price_checks()
     disk_checks()
+    mount_checks()
     burn_checks()
     shape_checks()
     lock_checks()
@@ -1411,6 +1570,35 @@ def main():
         check("no shape overflows its window", clipped, [])
         check("every shape is filled to the cell", unfilled, [])
         check("no shape past the cell budget", over, [])
+
+        note("-- ctrl and the wheel --")
+        # A high-resolution wheel sends one notch as eight events and a
+        # touchpad sends sixty a second: GTK adds them up into whole notches
+        # when it is asked to (2.9.8). Until then each event was a step, and
+        # one notch took the text from 14 to 30.
+        flags = [c.get_flags() for c in w.observe_controllers()
+                 if isinstance(c, Gtk.EventControllerScroll)]
+        check("whole notches asked for", flags, [Gtk.EventControllerScrollFlags.VERTICAL
+                                                 | Gtk.EventControllerScrollFlags.DISCRETE])
+
+        class Wheel:
+            held = Gdk.ModifierType.CONTROL_MASK
+
+            def get_current_event_state(self):
+                return self.held
+
+        wheel, steps = Wheel(), []
+        zoomed, w._zoom_by = w._zoom_by, steps.append
+        try:
+            taken = [w._on_scroll(wheel, 0, dy) for dy in (-1, 1, -2, 0)]
+            wheel.held = Gdk.ModifierType(0)
+            taken.append(w._on_scroll(wheel, 0, -1))
+        finally:
+            w._zoom_by = zoomed
+        check("up is in, down is out, two at once are two, none is none",
+              [round(step, 4) for step in steps],
+              [round(step, 4) for step in (ZOOM_STEP, 1 / ZOOM_STEP, ZOOM_STEP ** 2)])
+        check("without ctrl the wheel is nobody's", taken, [True] * 4 + [False])
 
         note("-- zoom in, as ctrl-+ does it --")
         before = w.cell
@@ -1963,7 +2151,7 @@ def main():
     app_ns["_stopped_by"]("window closed")
     check("the first one kept", app_ns["_STOPPED_BY"], "SIGTERM")
     # The first step back after a refusal is the ordinary working rate, by
-    # rule (CLAUDE.md): the two constants move together.
+    # rule (README.md): the two constants move together.
     check("first back-off is the working rate",
           claude_usage.QUOTA_BACKOFF_FIRST, box.ACTIVE_QUOTA_TTL)
     note("-- notifications the bench window would have sent: %d (%s), none sent --"

@@ -21,6 +21,7 @@ helper re-run for every frame.
 """
 import math
 import os
+import re
 import sys
 import time
 
@@ -532,6 +533,10 @@ def rtk_text(gain):
 # launches no subprocess and draws on the GTK main loop, so a dead NFS server
 # would freeze it.
 MOUNT_PREFERENCE = ("/", "/sysroot", "/home", "/var")
+# How /proc/mounts writes a space, a tab, a newline or a backslash in a path:
+# "\040", "\011", "\012", "\134". Only the space was read until 2.9.8, and a
+# disk whose label holds one of the others had no row.
+_OCTAL = re.compile(r"\\([0-7]{3})")
 SKIP_FSTYPES = ("squashfs", "devtmpfs", "iso9660", "erofs")
 DISKS_FILTER_DEFAULT = "exclude=/boot /boot/efi"
 
@@ -550,14 +555,15 @@ def disk_mounts(value=None):
     wanted = frozenset((value[len("exclude="):] if exclude else value).split())
     mounts = {}
     try:
-        with open("/proc/mounts") as f:
+        with open("/proc/mounts", errors="surrogateescape") as f:
             for line in f:
-                parts = line.split()
+                parts = line.split(" ")
                 if len(parts) < 3 or parts[2] in SKIP_FSTYPES:
                     continue
                 if not parts[0].startswith("/dev/"):
                     continue
-                mounts.setdefault(parts[0], []).append(parts[1].replace("\\040", " "))
+                mounts.setdefault(parts[0], []).append(_OCTAL.sub(
+                    lambda m: chr(int(m.group(1), 8)), parts[1]))
     except OSError:
         return []
     chosen = []
@@ -1041,7 +1047,7 @@ def extra_stats(usage):
     # That was the bar until 2026-09-30. Since then it is the share of its
     # context window the conversation fills, the figure Claude Code computes
     # for its own status line - round(context / window * 100) - over the
-    # window size its status line is handed per session
+    # window its status line counts against, per session
     # (claude_usage._window_size). The context is the one already read from
     # the transcript, which is the same sum Claude Code divides. Of the
     # things a row could carry it is the one worth a glance: it says how
@@ -1512,8 +1518,9 @@ def credits_title(usage):
 
     The second is why the first is not enough. Seen 2026-09-21: the credits
     just past their ceiling while both windows sat under a half - every bar in
-    the box calm, the one figure that had gone over hidden. A threshold on the windows answers "is the next request about to
-    be billed"; it cannot answer "has the billing already run past its limit".
+    the box calm, the one figure that had gone over hidden. A threshold on the
+    windows answers "is the next request about to be billed"; it cannot answer
+    "has the billing already run past its limit".
 
     Both thresholds arrived on 2026-09-21. Before that the corner waited for a
     full window, on the reasoning that below the wall nothing is billed against

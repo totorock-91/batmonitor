@@ -349,7 +349,7 @@ echo "batmonitor ${VERSION:-?} installed: $BIN/batmonitor, $BIN/batmonitor-open,
 # order is the point: it is the script that gives the konsole back the lines
 # it lent, when it sees the window go, and a reload kills the old script
 # first - so a window still up across the reload kept its konsole short and
-# stayed pinned above with nothing left managing it. CLAUDE.md said "close it
+# stayed pinned above with nothing left managing it. README.md said "close it
 # first"; since 2026-09-28 this does it. SIGTERM closes a window cleanly
 # (it writes "stopped" and saves its state), in a fraction of a second.
 #

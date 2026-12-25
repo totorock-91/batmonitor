@@ -190,38 +190,30 @@ BLOCK_SECONDS = 5 * 3600
 #
 # Nothing else has to move with it. The smoothing is a time constant, not a
 # number of points (see RATE_TAU_SECONDS), so sampling twice as often leaves
-# the curve where it was; and the scan itself is ~1ms warm, against the 5s
-# floor under the writing (SAVE_SECONDS), so this costs frames rather than
+# the curve where it was; and the scan itself is ~1ms warm, with a floor of
+# its own under the writing (SAVE_SECONDS), so this costs frames rather than
 # disk.
 REFRESH_SECONDS = 0.9
 # How often that scan is written down, which is a different question from how
 # often it is taken.
 #
-# The document runs to 58KB and rewriting it every REFRESH_SECONDS came to
-# 5.5GiB a day - measured on /proc/<renderer>/io - through btrfs and LUKS, for
-# a file whose only reader is the next frame. The daemon is resident and holds
-# the parsed state behind the file's own identity (see _load_state), so
-# between two saves it reads back what it has in hand and nothing is lost.
+# The document is rewritten whole. At every REFRESH_SECONDS that came to 5.5GiB
+# a day for 58KB of it - measured on /proc/<renderer>/io - through btrfs and
+# LUKS, for a file whose only reader is the next frame. The daemon is resident
+# and holds the parsed state behind the file's own identity (see _load_state),
+# so between two saves it reads back what it has in hand and nothing is lost.
 #
 # What a skipped save costs, if this process dies or another one writes first:
 # the buckets are rebuilt by the next scan from the per-file offsets, so no
-# counted token is ever lost; what can be is up to five seconds of the burn
-# series, five points out of 512, which is a fifth of an inch of graph.
+# counted token is ever lost; what can be is the burn curve since the last
+# save. A window that is closed saves first (see flush).
 #
 # The one-shot helper saves on every run whatever this says - it has no memory
 # to hold anything in, and it is what publishes the scan when no daemon is up.
 #
-# This is a floor under the writing, not the fix. The real one is splitting the
-# hot part (the current bucket, the burn series) from the cold one (eight days
-# of buckets, the per-file offsets), so the part that moves every second is 5KB
-# rather than 58.
-#
-# Raised from 5s to 30s on 2026-09-22. At five, the window wrote 6.5KB/s to
-# the disk - measured on /proc/<pid>/io, about half a gigabyte a day for a
-# 15KB document rewritten whole. Nothing a modern SSD minds, and nothing worth
-# spending either. What thirty seconds costs is what a crash loses: up to half
-# a minute of counting, out of a document whose figures are rebuilt from the
-# transcripts anyway.
+# Thirty seconds since 2026-09-22, five before. Eight busy days are 120KB
+# (2.9.8), so a window left open writes 4KB/s, a third of a gigabyte a day:
+# nothing a modern SSD minds.
 SAVE_SECONDS = 30.0
 # Set by the window on its way in (src/bin/batmonitor). False here
 # because that is what every other caller is: a process that will be gone
@@ -284,7 +276,13 @@ KEEP_DAYS = 8
 # eight days of transcripts came to 30% more after than before.
 # 12: the 5.6 models priced (2.9.6). Opus 5.6 went at the default rate: its
 # replies read half as much again as they cost.
-STATE_VERSION = 12
+# 13: a reply found in several transcripts is counted once (2.9.8). Branching
+# a conversation copies its history to a new transcript, replies and their
+# hours included, and every copy was added up: one reply in fifteen over eight
+# days, but whole blocks at twice what they had spent - and in the graph a
+# spike the moment the copy landed. A bucket now keeps which replies it has
+# counted (see IDS).
+STATE_VERSION = 13
 
 # What a reply costs at API prices, priced the way Claude Code prices its own
 # (2.9.2): $ per million tokens - input, output, cache write at the
@@ -297,25 +295,29 @@ STATE_VERSION = 12
 # The 5.6 rows are the pricing page's (2026-12-23). The other rows agree with
 # it too, bar those it no longer lists: Claude 3, and fast mode on Opus 4.6 to
 # 4.8. What Claude Code 2.1.357 says a session on Opus 5.6 cost
-# (lastModelUsage in ~/.claude.json) is what this table makes it.
+# (lastModelUsage in ~/.claude.json) is what this table makes it. Every row
+# read against the page again on 2026-12-25: no change.
 #
 # Until 2.9.2 this was input and output only, the writes at 1.25 times the
 # input and the reads at a tenth, with exceptions. Three things were wrong
 # with that, measured over eight days of transcripts: Claude Code writes its
-# cache at the one-hour TTL (99% of the tokens written), which costs twice the input and not 1.25 times; Sonnet 5.5 reads at $0.10,
-# not a tenth of $2; and Opus 5.5 in fast mode reads at $0.40, not $0.20.
+# cache at the one-hour TTL (99% of the tokens written), which costs twice the
+# input and not 1.25 times; Sonnet 5.5 reads at $0.10, not a tenth of $2; and
+# Opus 5.5 in fast mode reads at $0.40, not $0.20.
 PRICING = {
     "claude-3-5-haiku":  (0.8,   4.0,   1.0,    1.6,  0.08),
     "claude-haiku-4-5":  (1.0,   5.0,   1.25,   2.0,  0.1),
     "claude-haiku-5-5":  (0.1,   0.5,   0.125,  0.2,  0.01),
     "claude-3-5-sonnet": (3.0,  15.0,   3.75,   6.0,  0.3),
     "claude-3-7-sonnet": (3.0,  15.0,   3.75,   6.0,  0.3),
+    "claude-sonnet-4":   (3.0,  15.0,   3.75,   6.0,  0.3),
     "claude-sonnet-4-0": (3.0,  15.0,   3.75,   6.0,  0.3),
     "claude-sonnet-4-5": (3.0,  15.0,   3.75,   6.0,  0.3),
     "claude-sonnet-4-6": (3.0,  15.0,   3.75,   6.0,  0.3),
     "claude-sonnet-5":   (2.0,  10.0,   2.5,    4.0,  0.2),
     "claude-sonnet-5-5": (2.0,  10.0,   2.5,    4.0,  0.1),
     "claude-sonnet-5-6": (2.0,  10.0,   2.5,    4.0,  0.1),
+    "claude-opus-4":     (15.0, 75.0,  18.75,  30.0,  1.5),
     "claude-opus-4-0":   (15.0, 75.0,  18.75,  30.0,  1.5),
     "claude-opus-4-1":   (15.0, 75.0,  18.75,  30.0,  1.5),
     "claude-opus-4-5":   (5.0,  25.0,   6.25,  10.0,  0.5),
@@ -357,7 +359,7 @@ LONG_PROMPT = {"claude-haiku-5-5": (100000, (0.5, 2.5, 0.625, 1.0, 0.05))}
 US_ONLY = 1.1
 WEB_SEARCH = 0.01
 # A model id with its date: claude-sonnet-4-5-20250929 is priced as
-# claude-sonnet-4-5.
+# claude-sonnet-4-5, and claude-opus-4-20250514 as claude-opus-4.
 _DATED = re.compile(r"-\d{8}$")
 
 # Bucket fields, in the order they are stored. A list rather than a dict per
@@ -371,6 +373,15 @@ _DATED = re.compile(r"-\d{8}$")
 # them. At the line, the model and the speed are both known.
 IN, OUT, CREAD, CWRITE, MSGS, COST = range(6)
 FIELDS = 6
+# After those numbers, which replies they are made of: the last ID_TAIL
+# characters of each one's id, run together (2.9.8, see STATE_VERSION 13).
+# A copied reply keeps the hour it was made at - 466 out of 466 - so it is
+# looked for in its own minute, among a handful, and forgotten with it; the
+# end of an id is its random part, the start is a date. One string and not a
+# list: the file is rewritten every SAVE_SECONDS, and a list took twice the
+# room.
+IDS = FIELDS
+ID_TAIL = 6
 
 # A session's own row: new tokens, when it was last seen, its latest context
 # reading, and the largest that reading has been. Read by position like the
@@ -425,11 +436,11 @@ def _usable(state):
             return False
     buckets = state.get("buckets") or {}
     # The keys are minute numbers and are read back as integers; the rows are
-    # FIELDS long and are read by position.
+    # FIELDS numbers and the ids, and are read by position.
     for key, row in buckets.items():
         if not key.lstrip("-").isdigit():
             return False
-        if not isinstance(row, list) or len(row) < FIELDS:
+        if not isinstance(row, list) or len(row) <= IDS or not isinstance(row[IDS], str):
             return False
     # A session's row is four fields and is also read by position - _scan
     # assigns row[2] and row[3] on a session it has seen before, so a short
@@ -628,6 +639,19 @@ def _count(usage, key):
     return max(0, int(value))
 
 
+def _id_tail(message_id):
+    """What a bucket keeps of a reply's id: see IDS. "" for a line without
+    one, which is always counted."""
+    if not isinstance(message_id, str) or not message_id:
+        return ""
+    return message_id[-ID_TAIL:].rjust(ID_TAIL)
+
+
+def _counted(held, tail):
+    """Whether a bucket's ids already hold this one: see IDS."""
+    return any(held.startswith(tail, i) for i in range(0, len(held), ID_TAIL))
+
+
 def _scan(state, now):
     """Fold whatever is new in the transcripts into the per-minute buckets.
 
@@ -721,10 +745,6 @@ def _scan(state, now):
                 if stamp is None or stamp < cutoff:
                     continue
                 key = str(int(stamp // 60))
-                slot = buckets.get(key)
-                if slot is None or len(slot) != FIELDS:
-                    slot = [0] * FIELDS
-                    buckets[key] = slot
                 model = message.get("model")
                 model = model if isinstance(model, str) else ""
                 speed = usage.get("speed")
@@ -735,13 +755,25 @@ def _scan(state, now):
                 # Read here for the same reason: a sessionId that is a list
                 # raised below, as a key, once the bucket was added to (2.9.6).
                 sid = _text(entry.get("sessionId"))
-                _BUCKETS_GEN += 1
-                slot[IN] += counts[IN]
-                slot[OUT] += counts[OUT]
-                slot[CREAD] += counts[CREAD]
-                slot[CWRITE] += counts[CWRITE]
-                slot[MSGS] += 1
-                slot[COST] += cost
+                # The same reply in another transcript: a conversation that was
+                # branched, a project's folder that was renamed, a transcript
+                # written anew. Spent once, so counted once (2.9.8); what it
+                # says of the conversation it is in - the context, the model -
+                # is still read below.
+                slot = buckets.get(key)
+                if slot is None:
+                    slot = buckets[key] = [0] * FIELDS + [""]
+                tail = _id_tail(message_id)
+                spent = not (tail and _counted(slot[IDS], tail))
+                if spent:
+                    slot[IDS] += tail
+                    _BUCKETS_GEN += 1
+                    slot[IN] += counts[IN]
+                    slot[OUT] += counts[OUT]
+                    slot[CREAD] += counts[CREAD]
+                    slot[CWRITE] += counts[CWRITE]
+                    slot[MSGS] += 1
+                    slot[COST] += cost
                 # Per-session totals for the block, so a session's row can show
                 # how much of the work is actually its own.
                 # A subagent's lines carry its parent's sessionId. Its tokens
@@ -756,7 +788,8 @@ def _scan(state, now):
                     if not row or len(row) != 4:
                         row = [0, 0.0, 0, 0]
                         by_session[sid] = row
-                    row[0] += _new([counts[IN], counts[OUT], 0, counts[CWRITE], 0])
+                    if spent:
+                        row[0] += _new([counts[IN], counts[OUT], 0, counts[CWRITE], 0])
                     row[1] = max(row[1], stamp)
                     # How much the session was carrying when this message went
                     # out: everything that entered the model, whether it was sent
@@ -864,28 +897,24 @@ def _blocks(buckets):
 
 
 # The last answer _blocks gave, with the state it was worked out from:
-# (state, its "updated", blocks).
+# (state, _BUCKETS_GEN at the time, blocks).
 _CACHED_BLOCKS = None
 
 
 def _blocks_for(state):
-    """_blocks() over a state's buckets, folded again only once the state has
-    moved.
+    """_blocks() over a state's buckets, folded again only once a scan has
+    changed one.
 
     Walking a retention window of buckets costs 0.37ms, and between two scans
     it walks the same buckets to the same answer - the second-largest thing a
     frame spent on this box after parsing the document itself. Keyed on the
-    state object *and* its "updated" stamp rather than on the buckets: a scan
-    adds to the minute already there as often as it opens a new one, so a key
-    that only counted them would hold a block's totals still for up to a
-    minute. The stamp moves on every scan, which is exactly when the answer
-    can differ.
+    state object *and* _BUCKETS_GEN. Not on how many buckets there are: a scan
+    adds to the minute already there as often as it opens a new one, so a
+    block's totals would hold still for up to a minute. Nor on the state's
+    "updated", which was the key until 2026-09-28: it moves on every scan and
+    the window scans every frame, so the cache never hit.
     """
     global _CACHED_BLOCKS
-    # Since 2026-09-28 the key is _BUCKETS_GEN, which moves only when a scan
-    # changed a bucket. "updated" moved on every scan, and the window scans
-    # every frame, so the cache described above never hit: 0.2 ms a frame of
-    # folding the same buckets to the same answer.
     if (_CACHED_BLOCKS is not None and _CACHED_BLOCKS[0] is state
             and _CACHED_BLOCKS[1] == _BUCKETS_GEN):
         return _CACHED_BLOCKS[2]
@@ -1673,13 +1702,12 @@ def _sessions(now):
 # second and nothing here changes faster than a person can read it.
 TASK_TTL = 1.0
 # A subagent whose transcript has not been written for this long is taken for
-# one that was stopped - interrupted with Esc, or killed - rather than one
-# still thinking. Neither of those writes a closing line, so without this a
-# stopped agent would keep its row until its session closed. (Claude Code
-# 2.1.330 says it in the agent's meta file instead - see _AGENT_DONE - and
-# this is the fallback for one that does not.) A transcript is
-# written per content block and a thinking block lands whole, so a long think
-# can be minutes of silence: ten is well past any seen.
+# one that is gone rather than one still thinking. The fallback: a stop is
+# said in the agent's meta file (_AGENT_DONE) or at the end of its transcript
+# (_INTERRUPTED), and one that left neither would keep its row until its
+# session closed. A transcript is written per content block and a thinking
+# block lands whole, so a long think can be minutes of silence: ten is well
+# past any seen.
 AGENT_STALE_SECONDS = 600.0
 # How much of the end of an agent's transcript is read for its last assistant
 # line. One line is a reply's content block, well under this; a tool result
@@ -1760,18 +1788,30 @@ def _agents(session_id, now):
 
 
 # What the agent's .meta.json says about an agent that is no longer running,
-# read in the Claude Code 2.1.330 binary (2026-11-21) and not yet seen on a
-# live agent - only two meta files were on this machine, both of finished
-# background agents, both carrying "finished": true:
+# read in the Claude Code 2.1.330 binary (2026-11-21):
 #   finished       set when its task goes from running to anything else
-#   stoppedByUser  set when it is stopped - Esc, TaskStop
+#   stoppedByUser  set when the user stops it
 #   sweptByStop    set beside it when a stop took it with its session
-# Woken again by SendMessage, the agent has `finished` taken off and
-# `stoppedByUser` written false, with `revivedAt`, before it runs; so only a
-# true counts. Until 2.9.1 a stopped agent kept its row for
-# AGENT_STALE_SECONDS, since its transcript never says it ended - which is
-# still the fallback, for a Claude Code that writes none of these.
+# On live agents with 2.1.358 (2026-12-25), one that ends has `finished` set
+# to true, and one woken again by SendMessage has it taken off before it runs.
+# The binary also writes `stoppedByUser` false on a revival, so only a true
+# counts. Until 2.9.1 a stopped agent kept its row for AGENT_STALE_SECONDS,
+# which is still the fallback, for a Claude Code that writes none of these.
 _AGENT_DONE = ("finished", "stoppedByUser", "sweptByStop")
+# How Claude Code closes a turn cut short, on a line of the user's: this and
+# "]", or " for tool use]" in the middle of a tool call. It is all there is to
+# see of an agent that Claude stopped itself (TaskStop): the meta file says
+# nothing of it, so the row read "busy", and its session with it, for
+# AGENT_STALE_SECONDS (2.9.8, on a live agent with 2.1.358).
+_INTERRUPTED = "[Request interrupted by user"
+
+
+def _interrupted(message):
+    """Whether a user's line is the one that closes an interrupted turn."""
+    said = message.get("content") if isinstance(message, dict) else None
+    if isinstance(said, list) and said and isinstance(said[0], dict):
+        said = said[0].get("text")
+    return isinstance(said, str) and said.startswith(_INTERRUPTED)
 
 
 def _agent_reading(path, size, meta_path=None, meta_mtime=0.0):
@@ -1795,7 +1835,7 @@ def _agent_reading(path, size, meta_path=None, meta_mtime=0.0):
     context = 0
     ended = None
     for line in reversed(lines):
-        if b'"assistant"' not in line:
+        if b'"assistant"' not in line and (ended is not None or b'"user"' not in line):
             continue
         try:
             entry = json.loads(line.decode("utf-8", "replace"))
@@ -1804,16 +1844,24 @@ def _agent_reading(path, size, meta_path=None, meta_mtime=0.0):
         # Shapes checked as _scan checks them: a line that is not an object,
         # or a message that is not one, raised here until 2026-10-25 - out
         # of collect()'s guard, taking the whole claude box with it.
-        if not isinstance(entry, dict) or entry.get("type") != "assistant":
+        if not isinstance(entry, dict):
+            continue
+        if ended is None and entry.get("type") == "user":
+            if _interrupted(entry.get("message")):
+                return None
+            # Handed something since its last reply - a tool's result, or a
+            # SendMessage that woke it - so at work, whatever that reply said.
+            # Until 2.9.8 the reply alone decided, and a woken agent had no
+            # row until its next one, minutes away for a long think.
+            ended = False
+        if entry.get("type") != "assistant":
             continue
         message = entry.get("message")
         if not isinstance(message, dict):
             continue
         if ended is None:
-            # Only the very last reply decides. Every line of a turn in
-            # progress carries a null stop_reason; the one that closes it says
-            # end_turn - and an agent woken again by SendMessage appends past
-            # it, so it is running again the moment it does.
+            # Only the last word decides. Every line of a turn in progress
+            # carries a null stop_reason; the one that closes it says end_turn.
             ended = message.get("stop_reason") == "end_turn"
             if ended:
                 return None
@@ -1911,8 +1959,8 @@ def _shell_command(argv):
 # process tree says what is running: "└ lancer.sh", "└ headless.…".
 #
 # Interpreters are named by the script they run; wrappers by what they start.
-_INTERPRETERS = frozenset(("sh", "bash", "dash", "zsh", "ksh", "fish", "node",
-                           "perl", "ruby"))
+_SHELLS = frozenset(("sh", "bash", "dash", "zsh", "ksh", "fish"))
+_INTERPRETERS = _SHELLS | frozenset(("node", "perl", "ruby"))
 _WRAPPERS = frozenset(("timeout", "nice", "nohup", "env", "stdbuf", "ionice",
                        "setsid", "taskset", "time", "rtk"))
 # What a command's text opens on before its work, for a shell between two
@@ -1938,6 +1986,20 @@ def _script_label(script):
 def _is_interpreter(prog):
     return prog in _INTERPRETERS or (prog.startswith("python")
                                      and not prog[6:].strip("0123456789."))
+
+
+def _inline_code(argv):
+    """The code a shell was handed on its command line (`bash -c '<code>'`,
+    `bash -eo pipefail -c '<code>'`), or None for anything else."""
+    if os.path.basename(argv[0]) not in _SHELLS:
+        return None
+    i = 1
+    while i < len(argv) - 1 and argv[i].startswith("-"):
+        short = not argv[i].startswith("--")
+        if short and argv[i].endswith("c"):
+            return argv[i + 1]
+        i += 2 if short and argv[i][-1] in "oO" else 1
+    return None
 
 
 def _program_label(argv):
@@ -1971,8 +2033,10 @@ def _running_label(shell, argv):
     """What a Bash tool shell is running, by name - see _INTERPRETERS - or
     its command's text, set-up left off, between two programs (a builtin, a
     loop's own test). A subshell forked for a group or a pipe carries its
-    parent's command line and is looked through; so is a wrapper with a
-    child. The first child when there are several: the head of a pipe."""
+    parent's command line and is looked through; so are a wrapper with a
+    child and a shell given its code on the command line, which is what the
+    tool's own shell is (2.9.8: `timeout 60 bash -c '…'` read "bash -c {…").
+    The first child when there are several: the head of a pipe."""
     pid, outer = shell, argv
     for _ in range(6):
         kids = sorted(_children(pid))
@@ -1981,11 +2045,12 @@ def _running_label(shell, argv):
         inner = _argv(kids[0])
         if not inner:
             break                                # gone, or a zombie
-        if inner == outer or (os.path.basename(inner[0]) in _WRAPPERS
+        code = _inline_code(inner)
+        if inner == outer or ((code or os.path.basename(inner[0]) in _WRAPPERS)
                               and _children(kids[0])):
             pid, outer = kids[0], inner
             continue
-        return " ".join(_program_label(inner).split())
+        return " ".join((_script_label(code) if code else _program_label(inner)).split())
     return _script_label(_shell_command(argv))
 
 
@@ -2011,11 +2076,10 @@ def _shells(pid, now):
     except (OSError, ValueError, IndexError):
         return []
     for kid in _children(pid):
-        try:
-            with open("/proc/%s/cmdline" % kid, "rb") as fh:
-                argv = fh.read().decode("utf-8", "replace").split("\0")
-        except OSError:
-            continue
+        # Read as _running_label reads the processes under it. Split by hand
+        # here until 2.9.8, it kept an empty last argument, so a subshell never
+        # had its parent's command line and the row read "bash -c source /…".
+        argv = _argv(kid)
         if (len(argv) < 3 or argv[1] != "-c" or "eval '" not in argv[2]
                 or not os.path.basename(argv[0]).endswith("sh")):
             continue                             # not a Bash tool shell
@@ -2241,21 +2305,31 @@ def _latest_window_size():
 
 
 def _window_size(sid):
-    """The session's context window in tokens, as Claude Code last told its
-    status line, or 0 when it has not (no reply since the status line was
-    installed, or somebody else's status line).
+    """The window Claude Code counts this session's context against, in
+    tokens, as it last told its status line, or 0 when it has not (no reply
+    since the status line was installed, or somebody else's status line).
 
-    Only the size is taken from the file. The context itself is read from
-    the transcript, which is the same sum Claude Code divides - input, cache
-    write and cache read of the last reply - so the share drawn is its own
-    figure, and an agent's context can be put over the same size.
+    Not the model's: since Claude Code 2.1.336 its percentage is a share of
+    the size it compacts at - 400k by default on a model that takes a
+    million, more where a conversation starts out heavy, whatever /autocompact
+    says otherwise. It gives the share and the tokens but not that size, so
+    the size is what the two make (2.9.8): over the model's window, a session
+    at 30% of the way to its compaction read 12%.
+
+    The context itself is read from the transcript, which is the same sum
+    Claude Code divides - input, cache write and cache read of the last reply -
+    so the share drawn is its own figure, and an agent's context can be put
+    over the same size.
     """
     if not sid or not all(c.isalnum() or c in "-_" for c in sid):
         return 0
     try:
-        size = _json_by_stat(os.path.join(CONTEXT_DIR, sid + ".json"))["size"]
-        return size if isinstance(size, (int, float)) and size > 0 else 0
-    except (OSError, ValueError, KeyError, TypeError):
+        said = _json_by_stat(os.path.join(CONTEXT_DIR, sid + ".json"))
+        tokens, percent, size = (said.get(k) for k in ("tokens", "pct", "size"))
+        if _is_count(tokens) and _is_count(percent) and tokens and percent:
+            return tokens * 100.0 / percent
+        return size if _is_count(size) else 0
+    except (OSError, ValueError, AttributeError):
         return 0
 
 

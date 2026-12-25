@@ -59,9 +59,10 @@ import frame                                     # noqa: E402
 # and misses everything GTK does with the result. The prediction made that
 # way was out by a factor of two.
 #
-# What it reads is written by Claude Code as it works. Everything in the box but the two published
-# percentages is fresher here than `/usage` is: those come off an endpoint
-# that rate-limits, and are paced by claude_usage, not by this.
+# What it reads is written by Claude Code as it works. Everything in the box
+# but the two published percentages is fresher here than `/usage` is: those
+# come off an endpoint that rate-limits, and are paced by claude_usage, not by
+# this.
 #
 # Raised from 200ms on 2026-09-22. Cpu was never the limit - 50ms would be
 # 4.4% - but two things had to move with it. RATE_SAMPLES doubled, because
@@ -77,15 +78,16 @@ INTERVAL_MS = 100
 # The boxes and system views, at half that since 2026-10-01 (asked for).
 # They have no graph behind everything: nothing in them moves faster than the
 # gpu load's 0.2s (box.GPU_TTL), and the machine squares take a point a
-# second. Measured on throwaway windows, 20s each, twice: the boxes view at
-# 5.9% of a core at 100ms and 3.1% at 200ms, the graph view 4.3% - so the
-# default view had become the dearest. The one thing that moves slower is the
-# burn square, a rate sample per frame: it now spans 15s instead of 7.6.
+# frame (box.HISTORY_STEP). Measured on throwaway windows, 20s each, twice:
+# the boxes view at 5.9% of a core at 100ms and 3.1% at 200ms, the graph view
+# 4.3% - so the default view had become the dearest. The one thing that moves
+# slower is the burn square, a rate sample per frame: it now spans 15s instead
+# of 7.6.
 VIEW_INTERVAL_MS = {"graph": INTERVAL_MS, "boxes": 200, "system": 200}
 claude_usage.REFRESH_SECONDS = 0.05
 # Resident: the scan is held in hand between frames and written at
 # claude_usage.SAVE_SECONDS rather than five times a second. Without this the
-# window would rewrite a 58KB document every 200ms.
+# window would rewrite the whole document, 120KB of it, every 200ms.
 claude_usage.DAEMON = True
 
 # A list, not a name. Pango takes the first family that exists, and what it
@@ -209,10 +211,10 @@ ZOOM_PATH = os.path.join(frame.STATE_DIR, "window.json")
 
 # The one place the version is written: install.sh and package.sh read this
 # line as it stands, `--version` prints it, the log's "started" line carries
-# it, and the "Versions" section of CLAUDE.md says what each one changed.
+# it, and the "Versions" section of README.md says what each one changed.
 # Numbered from 1.0.2 on (2026-09-30); the two before it were numbered after
 # the fact.
-VERSION = "2.9.7"
+VERSION = "2.9.8"
 
 # The GTK application id. Also the name of the menu entry and of the icon:
 # on Wayland that name is how KWin ties the window to both.
@@ -477,10 +479,13 @@ class Window(Gtk.ApplicationWindow):
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
         self.add_controller(keys)
-        # BOTH_AXES: a wheel tilted sideways is still a notch, and a touchpad
-        # sends both at once.
+        # DISCRETE: whole notches, GTK adding up what comes in pieces (2.9.8).
+        # A high-resolution wheel sends a notch as eight events and a touchpad
+        # sends sixty a second; one step an event took the text from 14 to 30
+        # on a single notch.
         scroll = Gtk.EventControllerScroll(
-            flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+            flags=Gtk.EventControllerScrollFlags.VERTICAL
+            | Gtk.EventControllerScrollFlags.DISCRETE)
         scroll.connect("scroll", self._on_scroll)
         self.add_controller(scroll)
 
@@ -590,7 +595,7 @@ class Window(Gtk.ApplicationWindow):
         if not controller.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK:
             return False                         # an ordinary scroll is nobody's
         if dy:
-            self._zoom_by(ZOOM_STEP if dy < 0 else 1.0 / ZOOM_STEP)
+            self._zoom_by(ZOOM_STEP ** -dy)      # several, on a wheel spun fast
         return True
 
     def _zoom_by(self, factor):

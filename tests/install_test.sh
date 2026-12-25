@@ -83,6 +83,16 @@ assert d["five_hour"]["percent"] == 40 and d["seven_day"]["percent"] == 49.5 and
 check "status line writes the session's window size" python3 -c 'import json,sys
 d = json.load(open(sys.argv[1]))
 assert d["size"] == 1000000 and d["pct"] == 54' "$H/.local/state/batmonitor/context/abc-123.json"
+# The tokens its percentage is made from, which the window needs beside it;
+# and none given - after a /compact, before the next reply - leaves them be.
+for usage in '{"input_tokens": 5, "output_tokens": 90, "cache_creation_input_tokens": 995, "cache_read_input_tokens": 119000}, "used_percentage": 30' \
+             'null, "used_percentage": 0'; do
+    echo '{"session_id": "abc-124", "context_window": {"context_window_size": 1000000, "current_usage": '"$usage"'}}' \
+      | env -i HOME="$H" "$H/.local/bin/batmonitor-statusline" >/dev/null
+    check "status line writes the tokens counted, and keeps them over none" python3 -c 'import json,sys
+d = json.load(open(sys.argv[1]))
+assert d["tokens"] == 120000 and d["pct"] == 30' "$H/.local/state/batmonitor/context/abc-124.json"
+done
 echo '{"session_id": "../../evil", "context_window": {"context_window_size": 5}}' \
   | env -i HOME="$H" "$H/.local/bin/batmonitor-statusline"
 check "a session id that is not a name writes nothing" test ! -e "$H/.local/state/evil.json"
