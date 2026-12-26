@@ -214,7 +214,7 @@ ZOOM_PATH = os.path.join(frame.STATE_DIR, "window.json")
 # it, and the "Versions" section of README.md says what each one changed.
 # Numbered from 1.0.2 on (2026-09-30); the two before it were numbered after
 # the fact.
-VERSION = "2.9.8"
+VERSION = "2.9.9"
 
 # The GTK application id. Also the name of the menu entry and of the icon:
 # on Wayland that name is how KWin ties the window to both.
@@ -349,6 +349,24 @@ def _load_css(provider, text):
         provider.load_from_data(text.encode())
 
 
+def _exact_letters(widget):
+    """Letters as wide in this widget as the font says, not rounded to a whole
+    pixel.
+
+    Every size here is worked out of the font's proportions - columns times
+    the cell times _advance_ratio - and Pango rounds each letter unless told
+    not to, which GTK 4.14 (Ubuntu 24.04) leaves as it is and a newer GTK
+    does only where its settings ask for it: a fraction of a pixel, times a
+    hundred columns and more, and the drawing was wider than its window and
+    cut on the right, or short of it (2.9.9, found by the CI). Asked every
+    frame, since GTK sets a widget's context again when a setting moves.
+    """
+    context = widget.get_pango_context()
+    if context.get_round_glyph_positions():
+        context.set_round_glyph_positions(False)
+        context.changed()
+
+
 def _window_state():
     """window.json as a dict, or {} for a file missing or unreadable."""
     try:
@@ -420,6 +438,7 @@ class Window(Gtk.ApplicationWindow):
         handle = Gtk.WindowHandle()              # drag the body to move it
         handle.set_child(scroller)
         self.set_child(handle)
+        _exact_letters(self)                     # before anything is measured
         self.ratio = self._advance_ratio()
         # A ceiling on the cell, or None for "whatever fits". Read back from
         # the last session before the first frame, so the window opens at the
@@ -449,6 +468,7 @@ class Window(Gtk.ApplicationWindow):
         self.open_with_claude = _window_state().get("open_with_claude") is not False
         box.OPEN_WITH_CLAUDE = self.open_with_claude
         box.TICK_MARKS = self._tick_marks()
+        box.BRAILLE_FITS = self._fits("⣿", "⠀")
         self._pointing = False                   # the hand cursor is up
         self.refresh()                           # sets cols/rows to size from
         self.set_default_size(*self._size_for(self.zoom or DEFAULT_CELL))
@@ -579,17 +599,22 @@ class Window(Gtk.ApplicationWindow):
 
     def _tick_marks(self):
         """☑ and ☐ where this font draws them as wide as "M", the ASCII pair
-        otherwise - see box.TICK_MARKS. Measured, like _advance_ratio."""
+        otherwise - see box.TICK_MARKS."""
+        return ("☑", "☐") if self._fits("☑", "☐") else ("[x]", "[ ]")
+
+    def _fits(self, *glyphs):
+        """Whether this font draws each of these as wide as "M", and so in
+        the grid's own cells. Measured, like _advance_ratio."""
         desc = Pango.FontDescription(FONT_FAMILY)
         desc.set_absolute_size(100 * Pango.SCALE)
         widths = set()
-        for text in ("M" * 10, "☑" * 10, "☐" * 10):
-            layout = self.create_pango_layout(text)
+        for glyph in ("M",) + glyphs:
+            layout = self.create_pango_layout(glyph * 10)
             layout.set_font_description(desc)
             if layout.get_unknown_glyphs_count():
-                return ("[x]", "[ ]")
+                return False
             widths.add(layout.get_pixel_size()[0])
-        return ("☑", "☐") if len(widths) == 1 else ("[x]", "[ ]")
+        return len(widths) == 1
 
     def _on_scroll(self, controller, _dx, dy):
         if not controller.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK:
@@ -986,6 +1011,7 @@ class Window(Gtk.ApplicationWindow):
                 # the readings in place of the box's bottom border.
                 lines[-1] = '<span rise="%d">%s</span>' % (MACHINE_RISE, lines[-1])
             self.label.mark_note = frame.host_note()
+            _exact_letters(self.label)
             self.label.set_markup("\n".join(lines))
             # Built again only when the cell changes; handed over every frame,
             # since not every GTK keeps them across set_markup.

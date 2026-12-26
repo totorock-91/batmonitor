@@ -67,6 +67,8 @@ batmonitor --version
   gardés et lien symbolique suivi. Un second passage n'ajoute pas de second
   hook : il est reconnu par son nom, et mis à jour s'il est sous un ancien
   chemin.
+  Illisible ou d'une autre forme que prévu, il est laissé tel quel :
+  l'installation va au bout, rouvre la fenêtre, et sort en erreur (2.9.9).
 - **`uninstall.sh`** retire la status line seulement si c'est la nôtre et dit
   ce qu'il a retiré. Il attend la fin de la fenêtre avant de décharger KWin,
   efface la clé de `kwinrc` et connaît les trois noms de `qdbus`.
@@ -145,7 +147,16 @@ Limites qui restent ailleurs :
 - la ligne gpu ne connaît qu'amdgpu. Avec Intel ou NVIDIA, le groupe gpu est
   absent et le reste intact ;
 - il faut une police monospace parmi Adwaita Mono, Noto Sans Mono et DejaVu
-  Sans Mono, sinon c'est le `monospace` de fontconfig ;
+  Sans Mono, sinon c'est le `monospace` de fontconfig. DejaVu Sans Mono, seule
+  sur un Ubuntu nu, n'a pas de braille : les graphes y sont en blocs
+  (`box.BRAILLE_FITS`, mesuré au départ, 2.9.9). Avant, une police plus large
+  prenait sa place, et les lignes débordaient ;
+- les lettres gardent leur largeur exacte (`_exact_letters`, 2.9.9) : sans
+  consigne, Pango arrondit chacune au pixel, et sur cent colonnes le dessin
+  sort de la fenêtre. C'est le cas avec GTK 4.14 ; un GTK récent ne le fait que
+  si ses réglages le demandent (`gtk-font-rendering=manual` dans un
+  `gtk-4.0/settings.ini` : de quoi le rejouer). `gtk-hint-font-metrics` n'y
+  change rien en 4.14 : il y est déjà à non ;
 - `~/.local/bin` hors du `PATH` ne gêne pas : le hook a des chemins absolus.
 
 **Revérifier Ubuntu sans Ubuntu.**
@@ -204,6 +215,7 @@ Limites qui restent ailleurs :
 | `src/desktop/` | l'entrée de menu (`@BIN@` remplacé par `install.sh`) |
 | `src/icons/` | `source.png` → `make_icons.py` (Pillow, jamais lancé par `install.sh`) → `bat.png` + `hicolor/` |
 | `tests/` | `check.sh` (lance tout), `install_test.sh`, `kwin_harness.py`, `window_harness.py` |
+| `.github/workflows/check.yml` | la CI : `tests/check.sh` à chaque PR et à chaque push sur `main` |
 
 **Indépendance, depuis le 2026-09-21.**
 
@@ -600,6 +612,15 @@ jumeau de `frame.log`), avec le statut, la pause, et qui l'a décidée :
      de l'appel. Elle affiche `context N%`
      (`context_window.used_percentage`), ou `context 0%` avant la première
      réponse.
+   - **Un relevé plus ancien que le nôtre n'est ni écrit ni repris** (2.9.9,
+     `_outdated`, et `outdated` dans la status line). Claude Code la relance
+     aussi sans réponse (Maj+Tab, fenêtre arrivée à son reset, minuterie), avec
+     les chiffres de la dernière réponse de cette session-là : une session au
+     repos ramenait 80 % à 40 %, sous l'heure de l'instant. Le signe : un
+     pourcentage plus bas (de plus d'un point) dans la même fenêtre, ou un
+     reset antérieur. Plus vieux que dix minutes, les nôtres ne priment plus.
+   - Laissé : le même chiffre redonné par une session au repos passe pour
+     frais, et retarde d'une minute au plus la requête suivante.
    - Elle écrit aussi `context/<session_id>.json`, dont la fenêtre tire la
      barre de la session (« Les lignes Claude »).
    - `_adopt_live()` reprend le fichier s'il est plus récent que le cache,
@@ -691,6 +712,8 @@ nouvelle vue.
 - **`SAVE_SECONDS = 30`.** À 5 s, cela faisait un demi-gigaoctet écrit par
   jour. Un crash perd au plus 30 s de comptage, reconstructible. La fermeture
   et `SIGTERM` sauvegardent (`claude_usage.flush()`).
+  Un état impossible à écrire reste en mémoire (2.9.9) : sans fichier à
+  relire, chaque frame relisait toutes les transcriptions.
 - **Aucun sous-processus pour dessiner.**
 - **Jamais d'alternance gras / normal évitable** (2.5.1).
   - Pango paie chaque passage d'une police à l'autre, pas le texte. À
@@ -1024,6 +1047,9 @@ HTML, jamais les glyphes.
     session travaille. Ne pas le retenter.
   - Pour déboguer : ce cumul est par conversation (`sessionId`), sans les
     relectures de cache, borné à `KEEP_DAYS` (8).
+- **Une ligne `<synthetic>` n'est pas une réponse** (2.9.9) : Claude Code
+  l'écrit lui-même après une erreur d'API ou une limite atteinte. Elle mettait
+  `<synthetic>` à la place du modèle jusqu'à la réponse suivante.
 - **Une réponse est comptée une fois**, partout (Burn, coût, graphe) :
   - Claude Code écrit une ligne par bloc de contenu en répétant `usage`, d'où
     le `message_id == last_id` du scan ;
@@ -1061,6 +1087,9 @@ depuis 3 s** (`└ Explore … busy`).
   - Sa barre : son contexte, rapporté à la fenêtre de **sa session**.
 - **Un shell** n'est compté que s'il porte le wrapper de l'outil Bash
   (`sh -c '… eval '<commande>' …'`) : ni les serveurs MCP ni les hooks.
+  - **Une commande d'un seul mot y est sans apostrophes** (`eval make <
+    /dev/null && pwd -P >| …`, 2.9.9, `_BARE_EVAL`) : elle n'avait pas de
+    ligne.
   - Il doit vivre depuis 3 s. Arrière-plan et premier plan ne se distinguent
     pas : Claude Code donne `/dev/null` à toute commande qui ne lit rien.
   - **Il est nommé par le programme qu'il fait tourner** (2.8.1,
@@ -1210,7 +1239,7 @@ facultative »).
 ## Vérifier une modification
 
 ```sh
-tests/check.sh                       # syntaxe, métadonnées KWin, installation (45), banc KWin (98), banc fenêtre (361), shellcheck
+tests/check.sh                       # syntaxe, métadonnées KWin, installation (52), banc KWin (98), banc fenêtre (381), shellcheck
 BENCH_OUT=<fichier> tests/check.sh   # garde les lignes du banc de fenêtre, chaque ok avec ce qu'il a lu
 ./install.sh                         # idempotent, vérifie KWin
 ```
@@ -1228,6 +1257,11 @@ BENCH_OUT=<fichier> tests/check.sh   # garde les lignes du banc de fenêtre, cha
   un test glissé entre les deux a déjà inversé tous les verdicts.
 - Toute modification de `check.sh` se vérifie dans les deux sens : un cas
   faux injecté dans une copie doit sortir en FAIL.
+
+**La CI** (`.github/workflows/check.yml`, 2.9.9) lance ce même script sur
+Ubuntu 24.04 et 26.04, à chaque PR et à chaque push sur `main`. Tout y est
+installé : un `skip` y est un échec. Elle ne remplace pas le bureau de
+référence : ni GPU, ni Konsole, ni vrai Claude Code.
 
 **Le banc KWin (`kwin_harness.py`) demande PySide6.**
 
@@ -1315,7 +1349,7 @@ raison doit apparaître **une fois** dans `window.log`.
 **Le journal** est le seul endroit où une fenêtre qui démarre mal laisse une
 trace.
 
-- Il dit `started (2.9.8)` à l'ouverture.
+- Il dit `started (2.9.9)` à l'ouverture.
 - `stopped (0): window closed` pour le bouton, alt-F4 ou la barre des tâches
   (tout `close-request`).
 - `stopped (0): SIGTERM` pour `kill`, `install.sh` ou `uninstall.sh`.
@@ -1352,7 +1386,8 @@ coup.
 
 | version | date | ce qui a changé |
 |---|---|---|
-| **2.9.8** | 2026-12-25 | Revue totale, avec le vrai Claude Code joué hors ligne. Une réponse copiée dans un autre transcript (conversation bifurquée) n'est plus comptée deux fois : Burn, coût et graphe étaient trop hauts (`STATE_VERSION` 13). La barre d'une session redit le pourcentage de Claude Code, rapporté depuis 2.1.336 à la fenêtre d'auto-compactage. Un agent réveillé a sa ligne aussitôt ; un agent arrêté par Claude ne reste plus `busy` dix minutes. Les shells à sous-shell sont nommés. La molette zoome d'un cran par cran. Disques aux noms inhabituels, prix des identifiants datés d'Opus 4 et Sonnet 4. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 43 → 45, fenêtre 335 → 361). |
+| **2.9.9** | 2026-12-26 | Revue technique. Une erreur d'API ne met plus `<synthetic>` à la place du modèle. Une session au repos ne ramène plus Session et Week à ses vieux chiffres (status line de batmonitor). Une commande d'un seul mot (`make`) a sa ligne de shell. Un état impossible à écrire reste en mémoire au lieu de tout faire relire à chaque frame. `install.sh` va au bout quand `settings.json` est illisible, et rouvre la fenêtre. Première CI, sur Ubuntu 24.04 et 26.04, qui a trouvé deux défauts de plus, sur Ubuntu : sans police qui ait le braille, les graphes sont en blocs au lieu de déborder, et le dessin ne dépasse plus la fenêtre avec GTK 4.14. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 45 → 52, fenêtre 361 → 381). |
+| 2.9.8 | 2026-12-25 | Revue totale, avec le vrai Claude Code joué hors ligne. Une réponse copiée dans un autre transcript (conversation bifurquée) n'est plus comptée deux fois : Burn, coût et graphe étaient trop hauts (`STATE_VERSION` 13). La barre d'une session redit le pourcentage de Claude Code, rapporté depuis 2.1.336 à la fenêtre d'auto-compactage. Un agent réveillé a sa ligne aussitôt ; un agent arrêté par Claude ne reste plus `busy` dix minutes. Les shells à sous-shell sont nommés. La molette zoome d'un cran par cran. Disques aux noms inhabituels, prix des identifiants datés d'Opus 4 et Sonnet 4. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 43 → 45, fenêtre 335 → 361). |
 | 2.9.7 | 2026-12-24 | Le zoom part de ce qui est dessiné. Dans une fenêtre rétrécie à la main, `Ctrl -` agrandissait le texte et `Ctrl +` défaisait le redimensionnement ; sous une Konsole, il fallait défaire un par un les crans que la largeur avait refusés (331 → 335). |
 | 2.9.6 | 2026-12-23 | Revue totale, et premier dépôt git. Opus 5.6 et Sonnet 5.6 dans les prix (`STATE_VERSION` 12). Une horloge qui recule ne fige plus la fenêtre. Le jeton ne suit plus une redirection. Un `sessionId` d'une autre forme n'est plus recompté à chaque frame. Vérifié avec Claude Code 2.1.357 (313 → 331). |
 | 2.9.5 | 2026-12-20 | Revue totale. Un jeton Claude expiré se dit une fois au journal (il empêchait tout rafraîchissement du quota sans laisser de trace). `uninstall.sh` passe shellcheck 0.12 (SC2115). Le zoom gardé dans `window.json` est arrondi au millième. Vérifié avec Claude Code 2.1.353, KWin 6.8.4, rtk 1.4.0 (307 → 313). |

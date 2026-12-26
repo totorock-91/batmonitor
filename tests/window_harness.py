@@ -257,6 +257,107 @@ def copied_reply_checks():
         shutil.rmtree(claude, ignore_errors=True)
 
 
+def synthetic_checks():
+    """A line Claude Code writes itself - an API error, a limit reached - is
+    no reply of a model (2.9.9): its model is "<synthetic>", and the box said
+    so in its border until the next reply, for hours at night."""
+    note("-- transcripts: a line that is no model's reply names no model --")
+    claude = tempfile.mkdtemp(prefix="batmonitor-claude-")
+    saved = claude_usage.CLAUDE_DIR
+    project = os.path.join(claude, "projects", "-bench")
+    os.makedirs(project)
+    now = time.time()
+    state = {"buckets": {}, "files": {}}
+
+    def line(n, age, model, tokens, **entry):
+        return json.dumps(dict({
+            "type": "assistant", "sessionId": "s1",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - age)),
+            "message": {"id": "m%d" % n, "model": model,
+                        "usage": {"input_tokens": tokens, "output_tokens": tokens,
+                                  "cache_read_input_tokens": 0,
+                                  "cache_creation_input_tokens": 0}}}, **entry)) + "\n"
+
+    def said(*lines):
+        with open(os.path.join(project, "s1.jsonl"), "a") as fh:
+            fh.writelines(lines)
+        claude_usage._LISTED = (-claude_usage.LIST_TTL, [])
+        claude_usage._scan(state, now)
+        return state["meta"].get("model"), state["meta"].get("effort")
+
+    try:
+        claude_usage.CLAUDE_DIR = claude
+        check("a reply names its model and effort",
+              said(line(1, 60, "claude-opus-5-6", 10, effort="high")),
+              ("claude-opus-5-6", "high"))
+        check("an API error after it changes neither",
+              said(line(2, 30, "<synthetic>", 0, isApiErrorMessage=True)),
+              ("claude-opus-5-6", "high"))
+        check("nor the context its session carries", state["sessions"]["s1"][2], 10)
+        check("the next reply does", said(line(3, 10, "claude-haiku-5-5", 10, effort="low")),
+              ("claude-haiku-5-5", "low"))
+    finally:
+        claude_usage.CLAUDE_DIR = saved
+        claude_usage._DORMANT.clear()
+        claude_usage._LISTED = (-claude_usage.LIST_TTL, [])
+        shutil.rmtree(claude, ignore_errors=True)
+
+
+def unsaved_checks():
+    """A scan that cannot be written is kept in memory (2.9.9): with no file
+    to read back, every frame read every transcript again, whole."""
+    note("-- transcripts: a scan that cannot be saved is not made again --")
+    claude = tempfile.mkdtemp(prefix="batmonitor-claude-")
+    names = ("CLAUDE_DIR", "STATE_PATH", "_CACHED_STATE", "_usage_lines", "log",
+             "REFRESH_SECONDS", "SAVE_SECONDS")
+    saved = [getattr(claude_usage, n) for n in names]
+    project = os.path.join(claude, "projects", "-bench")
+    os.makedirs(project)
+    now = time.time()
+    with open(os.path.join(project, "s1.jsonl"), "w") as fh:
+        fh.write(json.dumps({
+            "type": "assistant", "sessionId": "s1",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 60)),
+            "message": {"id": "m1", "model": "claude-opus-5-6",
+                        "usage": {"input_tokens": 10, "output_tokens": 5}}}) + "\n")
+    reads, said = [], []
+
+    def counting(*args):
+        reads.append(args[1])
+        return saved[3](*args)
+
+    try:
+        claude_usage.CLAUDE_DIR = claude
+        # A file where its directory should be: refused to root as well.
+        blocker = os.path.join(claude, "state")
+        with open(blocker, "w"):
+            pass
+        claude_usage.STATE_PATH = os.path.join(blocker, "claude-usage.json")
+        claude_usage._CACHED_STATE = None
+        claude_usage._usage_lines = counting
+        claude_usage.log = said.append
+        claude_usage.REFRESH_SECONDS = claude_usage.SAVE_SECONDS = 0.5
+        claude_usage._LISTED = (-claude_usage.LIST_TTL, [])
+        counts = [claude_usage.collect(now + i)["messages"] for i in range(4)]
+        check("four frames: the reply counted, its transcript read once",
+              (counts, len(reads)), ([1, 1, 1, 1], 1))
+        check("said once", len(said), 1)
+        os.remove(blocker)
+        claude_usage.collect(now + 5)
+        with open(claude_usage.STATE_PATH) as fh:
+            kept = json.load(fh)
+        check("written as soon as it can be", len(kept["buckets"]), 1)
+        os.remove(claude_usage.STATE_PATH)
+        claude_usage.collect(now + 6)
+        check("and the state thrown away by hand still starts again", len(reads), 2)
+    finally:
+        for n, v in zip(names, saved):
+            setattr(claude_usage, n, v)
+        claude_usage._DORMANT.clear()
+        claude_usage._LISTED = (-claude_usage.LIST_TTL, [])
+        shutil.rmtree(claude, ignore_errors=True)
+
+
 def context_size_checks():
     """The size a session without one borrows (claude_usage.
     _latest_window_size): the newest file's, and worked out again only when
@@ -457,15 +558,22 @@ def shell_label_checks():
           claude_usage._shell_command(["bash", "-c", "eval 'S=\\\n/x && ls'"]),
           "S=/x && ls")
     age, claude_usage.SHELL_MIN_AGE = claude_usage.SHELL_MIN_AGE, 0.0
-    for what, command, want in (
+    build = os.path.join(STATE, "build.sh")
+    with open(build, "w") as fh:
+        fh.write("#!/bin/bash\nsleep 3\ntrue\n")
+    os.chmod(build, 0o755)
+    quoted = [(what, "eval '%s'" % command, want) for what, command, want in (
             ("the program the shell runs", "cd /tmp && sleep 3; true", "sleep 3"),
             ("through a wrapper", "timeout 9 sleep 3; true", "sleep 3"),
             ("through a subshell", "(sleep 3; true) | cat", "sleep 3"),
             ("through a shell given its code", 'timeout 9 bash -c "x=1; sleep 3; true"',
              "sleep 3"),
             ("and that code when it runs nothing", 'bash -c "cd /tmp; read -t 3 x < <(:); '
-             'while :; do :; done"', "read -t 3 x < <(:); while :; do :; done")):
-        script = "eval '%s'" % command
+             'while :; do :; done"', "read -t 3 x < <(:); while :; do :; done"))]
+    # A command of one word reaches the shell without quotes (2.9.9).
+    for what, script, want in quoted + [
+            ("a command of one word, unquoted", "true && eval %s < /dev/null "
+             "&& pwd -P >| /dev/null" % build, "build.sh")]:
         shell = subprocess.Popen(["bash", "-c", script], start_new_session=True)
         try:
             got = None
@@ -494,6 +602,17 @@ def shell_label_checks():
                 except ProcessLookupError:
                     pass
             shell.wait()
+    # Beside them, what a session also starts through a shell: no row.
+    others = [subprocess.Popen(argv, env=dict(os.environ, HOOK="sleep 2"))
+              for argv in (["bash", "-c", '\\eval "\\builtin unset -v X; ${HOOK?}"; true'],
+                           ["sh", "-c", "sleep 2; echo eval && pwd -P"])]
+    time.sleep(0.3)
+    rows = claude_usage._shells(os.getpid(), time.time())
+    check("a hook and a server are no shells of the Bash tool",
+          [row["command"] for row in rows], [])
+    for other in others:
+        other.kill()
+        other.wait()
     claude_usage.SHELL_MIN_AGE = age
     check("code given to a shell, and what is not",
           [claude_usage._inline_code(argv) for argv in (
@@ -523,6 +642,15 @@ def toggle_checks():
         return Pango.parse_markup(row, -1, "\0")[2].replace("\u00a0", " ")
 
     saved = (box.OPEN_WITH_CLAUDE, box.TICK_MARKS)
+    # A machine of our own: how long its line is decides whether the graph view
+    # has room for the tick, and a virtual machine has no gpu to put on it
+    # (the first CI run, 2.9.9).
+    readings = (frame.read_cpu_info, frame.read_gpu_info)
+    frame.read_cpu_info = lambda: {"temp": 40.0, "freq": 2900.0, "freq_max": 5200.0,
+                                   "uptime": None}
+    frame.read_gpu_info = lambda: {"busy": 4, "temps": {"edge": (56.0, 100.0)},
+                                   "vram_used": 1 << 30, "vram_total": 8 << 30}
+    box._READINGS.clear()
     try:
         box.OPEN_WITH_CLAUDE = None
         rows, _, _ = box.build(0, "boxes")
@@ -546,6 +674,14 @@ def toggle_checks():
         foot = plain(rows[-1])
         check("graph at its own width: the machine line, no tick",
               ("open with" in foot, foot.startswith("╰──── cpu")), (False, True))
+        frame.read_gpu_info = lambda: None
+        box._READINGS.clear()
+        rows, cols, _ = box.build(0, "graph")
+        check("a machine with no gpu: a shorter line, and room for the tick",
+              ("open with" in plain(rows[-1]), "gpu" in plain(rows[-1])), (True, False))
+        frame.read_gpu_info = lambda: {"busy": 4, "temps": {}, "vram_used": 1 << 30,
+                                       "vram_total": 8 << 30}
+        box._READINGS.clear()
         rows, cols, _ = box.build(150, "graph")
         foot = plain(rows[-1])
         check("graph with room: the machine line, then the tick",
@@ -553,6 +689,8 @@ def toggle_checks():
                len(foot)), (True, True, 150))
     finally:
         box.OPEN_WITH_CLAUDE, box.TICK_MARKS = saved
+        frame.read_cpu_info, frame.read_gpu_info = readings
+        box._READINGS.clear()
 
     note("-- the open-with-claude tick: what the hook makes of it --")
     source = open(os.path.join(ROOT, "src", "bin", "batmonitor-open")).read().rstrip()
@@ -1406,6 +1544,8 @@ def main():
 
     scan_checks()
     copied_reply_checks()
+    synthetic_checks()
+    unsaved_checks()
     context_size_checks()
     markup_checks()
     rtk_checks()
@@ -1472,6 +1612,25 @@ def main():
         check("on by default, nothing saved", w.open_with_claude, True)
         check("marks a cell wide, or ASCII",
               box.TICK_MARKS in (("☑", "☐"), ("[x]", "[ ]")), True)
+        # Braille too, whose cells every graph is made of: DejaVu Sans Mono
+        # has none, and what stood in for it was wider (2.9.9).
+        check("a glyph the font has fits, one from a proportional face does not",
+              (w._fits("─", "■"), w._fits("ﷺ")), (True, False))
+        check("braille measured at the start", box.BRAILLE_FITS, w._fits("⣿", "⠀"))
+        fits, symbols = box.BRAILLE_FITS, []
+        for measured, conf in ((True, ""), (False, ""), (False, 'graph_symbol = "braille"'),
+                               (True, 'graph_symbol = "block"')):
+            box.BRAILLE_FITS = measured
+            write_conf(conf + "\n")
+            frame.reset_frame_caches()
+            box.apply_settings()
+            symbols.append(render.GRAPH_SYMBOL)
+        check("graphs in braille where it fits, in blocks where not, and as "
+              "box.conf says when it does", symbols, ["braille", "block", "braille", "block"])
+        box.BRAILLE_FITS = fits
+        os.remove(CONF)
+        frame.reset_frame_caches()
+        box.apply_settings()
         rect = lab.toggle_rect()
         check("the tick is somewhere to click", bool(rect and rect[2] > 0 and rect[3] > 0), True)
         if rect:
@@ -1822,6 +1981,26 @@ def main():
         ended = dict(held, five_hour={"percent": 97, "resets_at": now - 30})
         check("live without the window that reset: not taken",
               claude_usage._adopt_live(ended, now), None)
+        # A session at rest has its status line run too, and hands over the
+        # figures of its own last reply under the stamp of now (2.9.9).
+        for label, age, five, seven, want in (
+                ("a lower figure of the same window is an older one: not taken",
+                 30, {"percent": 20, "resets_at": now + 3600}, None, None),
+                ("a week's lower figure says so as well",
+                 30, {"percent": 38, "resets_at": now + 3600},
+                 {"percent": 30, "resets_at": now + 86400}, None),
+                ("nor one of the window before",
+                 30, {"percent": 90, "resets_at": now + 3600 - 18000}, None, None),
+                ("under by a rounding: taken",
+                 30, {"percent": 36.4, "resets_at": now + 3600.4}, None, 36.4),
+                ("lower in the window after: taken",
+                 30, {"percent": 2, "resets_at": now + 3600 + 18000}, None, 2),
+                ("lower than figures no longer current: taken",
+                 700, {"percent": 20, "resets_at": now + 3600}, None, 20)):
+            with open(claude_usage.LIVE_PATH, "w") as fh:
+                json.dump({"at": now - 1, "five_hour": five, "seven_day": seven}, fh)
+            got = claude_usage._adopt_live(dict(held, at=now - age), now)
+            check("live " + label, got and got["five_hour"]["percent"], want)
         os.remove(claude_usage.LIVE_PATH)
         claude_usage.LIVE_PATH = old_live
         if saved is None and os.path.exists(quota_path):
@@ -1976,7 +2155,9 @@ def main():
               box.cpu_load(t0 + box.CPU_WINDOW + box.CPU_STALE + 1), None)
         box._JIFFIES, box._JIFFIES_AT, box._LOAD = held
         # The carpet: one dot under every point taken, none under the
-        # padding before the first one - and none in the burn graph.
+        # padding before the first one - and none in the burn graph. Drawn in
+        # braille whatever this machine's font: every frame sets it again.
+        render.GRAPH_SYMBOL = "braille"
         quiet = render.graph_rows([0.0, 0.0], 4, 2, render.CPU_GRAD, floor=True)
         check("floor: a dot under the points taken, none before",
               "".join(c[0] for c in quiet[-1]), "⠀⠀⠀⣀")
@@ -1999,6 +2180,7 @@ def main():
         check("system: the net square too", "─ net " in "".join(lines), True)
 
         note("-- the net square: download up, upload down --")
+        render.GRAPH_SYMBOL = "braille"
         D, U = render.NET_DOWN_GRAD, render.NET_UP_GRAD
         text = lambda rows: ["".join(c[0] for c in r) for r in rows]
         check("net: nothing taken yet, a dim line across the middle",
@@ -2096,6 +2278,11 @@ def main():
     def resized():
         try:
             w = state["w"]
+            # The size asked for, given time to come: a machine without a GPU
+            # draws in software, and half a second was not enough (2.9.9).
+            state["waited"] = state.get("waited", 0) + 1
+            if (w.get_width(), w.get_height()) != (1382, 202) and state["waited"] < 10:
+                return True
             note("-- SetCovered over D-Bus, as the KWin script sends it --")
             if not state.get("bus"):
                 note("skip  no session bus")
@@ -2111,7 +2298,8 @@ def main():
                 check("wider than the least grid", w.cols > w.min_cols, True)
                 room_w, room_h = w.get_width() - 2 * PAD, w.get_height() - 2 * PAD
                 lw, lh = w.label.get_layout().get_pixel_size()
-                check("laid out no wider than the room", lw <= room_w + 1, True)
+                check("laid out no wider than the room (%d in %d, %d columns, cell %.2f)"
+                      % (lw, room_w, w.cols, w.cell), lw <= room_w + 1, True)
                 check("and less than a column short of it",
                       room_w - lw < w.ratio * w.cell + 1, True)
                 check("no taller than the room", lh <= room_h + 1, True)

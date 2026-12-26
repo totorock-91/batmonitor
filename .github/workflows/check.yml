@@ -1,0 +1,49 @@
+# tests/check.sh on a clean machine, for every pull request and every push to
+# main. The same script as on a desktop, on the two Ubuntu releases the
+# installer is written for. The window opens on KWin's virtual screen.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# It reads the sources and nothing else: no secret, nothing written back.
+permissions:
+  contents: read
+
+# Named, so that GitHub adds pipefail: check.sh is read through a pipe below.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends \
+            python3-gi gir1.2-gtk-4.0 fonts-dejavu-core kwin-wayland dbus \
+            desktop-file-utils shellcheck
+          /usr/bin/python3 -m pip install --quiet --target "$RUNNER_TEMP/pyside" PySide6-Essentials
+      - name: tests/check.sh
+        run: |
+          export PYTHONPATH="$RUNNER_TEMP/pyside" BENCH_OUT="$RUNNER_TEMP/bench.txt"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          tests/check.sh | tee "$RUNNER_TEMP/check.txt"
+          # Everything is installed here, so a check skipped is a check lost.
+          ! grep '^skip' "$RUNNER_TEMP/check.txt"
+      - name: The window bench, line by line
+        if: failure()
+        run: cat "$RUNNER_TEMP/bench.txt"

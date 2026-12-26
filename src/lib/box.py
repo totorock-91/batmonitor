@@ -528,6 +528,14 @@ def clock(cpu):
     return frame.clock_text(cpu["uptime"] if cpu else None) or None
 
 
+# Whether the window's font draws braille a cell wide, which the window measures
+# (bin/batmonitor, _fits). DejaVu Sans Mono, the one Ubuntu always has, holds
+# no braille: a proportional face stood in for it, a fifth wider, and every row
+# with a graph in it ran past the others and out of the window (2.9.9, found by
+# the first CI run). Blocks then, unless box.conf asks for braille by name.
+BRAILLE_FITS = True
+
+
 def apply_settings():
     """The settings the drawing reads out of module globals, per frame.
 
@@ -540,8 +548,9 @@ def apply_settings():
     frame.CHECK_TEMP = frame.btop_flag("check_temp")
     frame.SHOW_CPU_FREQ = frame.btop_flag("show_cpu_freq")
     render.SIZE_BASE = frame.size_base()
-    render.GRAPH_SYMBOL = ("block" if frame.btop_option("graph_symbol", "braille")
-                           .strip().lower() == "block" else "braille")
+    symbol = frame.btop_option("graph_symbol", "").strip().lower()
+    render.GRAPH_SYMBOL = ("block" if symbol == "block"
+                           or (symbol != "braille" and not BRAILLE_FITS) else "braille")
 
 
 # --- the boxes view --------------------------------------------------------

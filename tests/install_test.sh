@@ -80,6 +80,23 @@ check "status line prints the context" test "$said" = "context 54%"
 check "status line writes the session figure" python3 -c 'import json,sys
 d = json.load(open(sys.argv[1]))
 assert d["five_hour"]["percent"] == 40 and d["seven_day"]["percent"] == 49.5 and d["at"] > 0' "$L"
+# The status line also runs without a reply, for a session at rest, with the
+# figures of its own last one: older than what another session wrote since,
+# they are left out (2.9.9). The next reply, or the next window, is not.
+for case in "20 1790764800 40 older, same window: left out" \
+            "90 1790746800 40 of the window before: left out" \
+            "41 1790764800 41 the next reply: written" \
+            "3 1790782800 3 lower, but the window after: written"; do
+    read -r percent resets want what <<<"$case"
+    echo '{"rate_limits": {"five_hour": {"used_percentage": '"$percent"', "resets_at": '"$resets"'}}}' \
+      | env -i HOME="$H" "$H/.local/bin/batmonitor-statusline"
+    check "status line, $what" python3 -c 'import json,sys
+assert json.load(open(sys.argv[1]))["five_hour"]["percent"] == float(sys.argv[2])' "$L" "$want"
+done
+echo '["not ours"]' > "$L"
+echo '{"rate_limits": {"five_hour": {"used_percentage": 7, "resets_at": 1790764800}}}' \
+  | env -i HOME="$H" "$H/.local/bin/batmonitor-statusline"
+check "status line, over a file of another shape: written" grep -q '"percent":7' "$L"
 check "status line writes the session's window size" python3 -c 'import json,sys
 d = json.load(open(sys.argv[1]))
 assert d["size"] == 1000000 and d["pct"] == 54' "$H/.local/state/batmonitor/context/abc-123.json"
@@ -124,8 +141,13 @@ cp "$H/odd.json" "$H/odd.before"
 mkdir -p "$H/oddcfg" && cp "$H/odd.json" "$H/oddcfg/settings.json"
 env -i HOME="$H" PATH=/usr/bin:/bin CLAUDE_CONFIG_DIR="$H/oddcfg" \
     DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
-    bash "$SRC/install.sh" --no-apply >/dev/null 2>&1
+    bash "$SRC/install.sh" --no-apply >"$H/odd.out" 2>&1
+status=$?
 check "odd settings.json left as it was" cmp -s "$H/oddcfg/settings.json" "$H/odd.before"
+# To its end all the same: a window it closed has to be opened again (2.9.9).
+check "odd settings.json: install goes on, and says so at the end" \
+    grep -q "installed, but not the Claude Code hook" "$H/odd.out"
+check "odd settings.json: still an error" test "$status" -eq 1
 
 # The uninstall says what it took out, and only that: beside somebody else's
 # status line it takes the hook alone, and said "hook and status line" until

@@ -409,8 +409,13 @@ fi
 # SessionStart fires for every session, not only the ones in a terminal;
 # batmonitor-open finds no KONSOLE_DBUS_* elsewhere and returns without doing
 # anything, so this is safe to have on always.
+#
+# A settings.json it cannot read or write is left alone, and said at the end
+# rather than here (2.9.9): the script stopped on it, and the window closed
+# above was not opened again.
+HOOK_FAILED=0
 if [ "$HOOK" = 1 ]; then
-    "$PY" - "$SETTINGS" "$BIN/batmonitor-open" "$BIN/batmonitor-statusline" <<'PY'
+    "$PY" - "$SETTINGS" "$BIN/batmonitor-open" "$BIN/batmonitor-statusline" <<'PY' || HOOK_FAILED=1
 import json, os, sys
 
 path, command, statusline = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -523,7 +528,10 @@ elif [ "$APPLY" = 0 ] && pgrep -f "^[^ ]*python[^ ]* $BIN/batmonitor($| )" >/dev
     version until it is closed and reopened."
 fi
 
-if [ "$KWIN_SCRIPT" = 1 ]; then
+if [ "$HOOK_FAILED" = 1 ]; then
+    fail "installed, but not the Claude Code hook: see $SETTINGS above. The
+    window opens from the application menu; run this again once it is fixed."
+elif [ "$KWIN_SCRIPT" = 1 ]; then
     echo "done - open claude in a konsole and the window follows it,
      or start 'batmonitor' from the application menu to have it up first"
 else

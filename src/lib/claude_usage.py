@@ -411,6 +411,13 @@ def _short_model(name):
 # different (inode, mtime, size) and is read on the very next frame. The stat
 # is taken from the open descriptor, so what it describes is exactly what is
 # about to be parsed, whatever lands in between.
+#
+# An identity of None is a state no file holds, because it could not be
+# written (2.9.9): kept in hand until a save goes through. Dropped until then,
+# it left every frame to start from nothing where no older file was there to
+# read - a first start or a new STATE_VERSION, on a full disk or a directory
+# that takes no writing - and to read every transcript whole, five times a
+# second.
 _CACHED_STATE = None
 
 
@@ -453,6 +460,8 @@ def _usable(state):
 
 def _load_state():
     global _CACHED_STATE
+    if _CACHED_STATE is not None and _CACHED_STATE[0] is None:
+        return _CACHED_STATE[1]
     try:
         with open(STATE_PATH) as fh:
             st = os.fstat(fh.fileno())
@@ -492,11 +501,15 @@ def _save_state(state):
         # off this rather than parsing back the document this process produced.
         st = os.stat(STATE_PATH)
         _CACHED_STATE = ((st.st_ino, st.st_mtime_ns, st.st_size), state)
-    except OSError:
+    except OSError as exc:
         try:
             os.unlink(tmp)
         except OSError:
             pass
+        # Said when it starts, not at every try.
+        if _CACHED_STATE is None or _CACHED_STATE[0] is not None:
+            log("the scan could not be saved, kept in memory: %r" % exc)
+        _CACHED_STATE = (None, state)
 
 
 def flush():
@@ -629,6 +642,13 @@ def _transcripts():
 # Bumped whenever a scan changes the buckets - a line counted, a minute
 # pruned - which is what _blocks_for keys on.
 _BUCKETS_GEN = 0
+
+
+# The model on a line Claude Code writes itself, in a reply's place: an API
+# error, a limit reached. Every count on it is zero. Taken for the latest
+# reply until 2.9.9, it put "<synthetic>" where the model goes until the next
+# one, which a limit reached puts hours away.
+SYNTHETIC = "<synthetic>"
 
 
 def _count(usage, key):
@@ -804,7 +824,9 @@ def _scan(state, now):
                         row[2] = context
                         row[3] = max(row[3], context)
                 # The most recent line wins: this is "what am I running right now".
-                if stamp >= meta.get("at", 0) and not sidechain:
+                # Of the replies a model made: see SYNTHETIC.
+                if (stamp >= meta.get("at", 0) and not sidechain
+                        and model != SYNTHETIC):
                     meta = {
                         "at": stamp,
                         "model": model,
@@ -1489,6 +1511,37 @@ def _adopt_live(quota, now):
         return None
 
 
+def _outdated(live, quota, now):
+    """Whether the status line's reading was taken before the figures in hand,
+    whatever its stamp says.
+
+    Claude Code runs its status line on more than replies - a change of
+    permission mode, a window reaching its reset - and hands it the figures
+    of that session's own last reply. The stamp is the moment it ran: a
+    session at rest since this morning, one shift+tab, and this morning's
+    percentages came in as the newest (2.9.9; played with 2.1.358, 40% taken
+    over the 80% another session had just been told).
+
+    Within one window a percentage only climbs, and the next window resets
+    later. So a lower one, or an earlier reset, is an older reading. A point
+    of slack: the endpoint publishes whole numbers and the status line may
+    not. Only against figures still current: past QUOTA_STALE_AFTER they
+    outrank nothing, and an account whose limits were raised is not held to
+    the old figure. batmonitor-statusline asks the same before it writes.
+    """
+    if not _recent(quota.get("at") or 0, now, QUOTA_STALE_AFTER):
+        return False
+    for key in ("five_hour", "seven_day"):
+        new, held = live.get(key) or {}, quota.get(key) or {}
+        if new.get("percent") is None or held.get("percent") is None:
+            continue
+        reset = held.get("resets_at") or 0
+        later = (new.get("resets_at") or reset) - reset
+        if later < -60 or (later <= 60 and new["percent"] < held["percent"] - 1):
+            return True
+    return False
+
+
 def _live(quota, now):
     """_adopt_live's body.
 
@@ -1513,7 +1566,7 @@ def _live(quota, now):
     quota = quota or {}
     # The same three tests as _adopt: newer, not from the future, not old.
     if (at <= (quota.get("at") or 0) or at > now + 60
-            or now - at > QUOTA_STALE_AFTER):
+            or now - at > QUOTA_STALE_AFTER or _outdated(live, quota, now)):
         return None
     adopted = dict(quota)
     for key in ("five_hour", "seven_day"):
@@ -1685,8 +1738,8 @@ def _sessions(now):
 #            agent type. Running until its last assistant line ends the turn,
 #            or its meta says it finished or was stopped (_AGENT_DONE).
 #   shells   children of the session's process running Claude Code's shell
-#            wrapper (`eval '<command>'`), which leaves out MCP servers and
-#            hooks, alive for SHELL_MIN_AGE or more.
+#            wrapper (`eval '<command>'`, see _is_tool_shell), which leaves
+#            out MCP servers and hooks, alive for SHELL_MIN_AGE or more.
 #
 # A shell is shown whether it runs in the background or in the foreground.
 # Telling the two apart was the first plan and nothing on the process tells
@@ -1925,15 +1978,33 @@ def _tree_ticks(pid, depth=0):
     return total
 
 
+# A command of one word - `make`, `./build.sh` - has nothing in it to quote, and
+# the wrapper leaves it bare: `eval ./build.sh < /dev/null && pwd -P >| …`
+# (2.9.9; seen with 2.1.358). What follows it tells it from a hook, which is an
+# `eval` too, and from a server.
+_BARE_EVAL = re.compile(r"\beval ([^\s'\"]+)(?: < /dev/null)? && pwd -P >\|")
+
+
+def _is_tool_shell(argv):
+    """Whether a command line is that of a shell of Claude Code's Bash tool."""
+    return (len(argv) > 2 and argv[1] == "-c"
+            and os.path.basename(argv[0]).endswith("sh")
+            and ("eval '" in argv[2] or bool(_BARE_EVAL.search(argv[2]))))
+
+
 def _shell_command(argv):
     """What the shell was asked to run, out of Claude Code's wrapper.
 
     The wrapper sources a snapshot of the user's shell and then runs the
     command as `eval '<command>'`, with every quote inside it written as
-    '"'"'. Without that shape the script itself is all there is to show.
+    '"'"' - or bare, see _BARE_EVAL. Without that shape the script itself is
+    all there is to show.
     """
     script = argv[2] if len(argv) > 2 and argv[1] == "-c" else " ".join(argv)
     marker = script.find("eval '")
+    bare = _BARE_EVAL.search(script) if marker < 0 else None
+    if bare:
+        return re.sub(r"\\(.)", r"\1", bare.group(1))
     if marker >= 0:
         body, i = [], marker + len("eval '")
         while i < len(script):
@@ -2080,9 +2151,8 @@ def _shells(pid, now):
         # here until 2.9.8, it kept an empty last argument, so a subshell never
         # had its parent's command line and the row read "bash -c source /…".
         argv = _argv(kid)
-        if (len(argv) < 3 or argv[1] != "-c" or "eval '" not in argv[2]
-                or not os.path.basename(argv[0]).endswith("sh")):
-            continue                             # not a Bash tool shell
+        if not _is_tool_shell(argv):
+            continue
         ticks = _tree_ticks(kid)
         if ticks is None:
             continue
