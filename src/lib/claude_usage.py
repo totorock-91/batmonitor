@@ -1498,6 +1498,37 @@ def _adopt_live(quota, now):
         return None
 
 
+def _outdated(live, quota, now):
+    """Whether the status line's reading was taken before the figures in hand,
+    whatever its stamp says.
+
+    Claude Code runs its status line on more than replies - a change of
+    permission mode, a window reaching its reset - and hands it the figures
+    of that session's own last reply. The stamp is the moment it ran: a
+    session at rest since this morning, one shift+tab, and this morning's
+    percentages came in as the newest (2.9.9; played with 2.1.358, 40% taken
+    over the 80% another session had just been told).
+
+    Within one window a percentage only climbs, and the next window resets
+    later. So a lower one, or an earlier reset, is an older reading. A point
+    of slack: the endpoint publishes whole numbers and the status line may
+    not. Only against figures still current: past QUOTA_STALE_AFTER they
+    outrank nothing, and an account whose limits were raised is not held to
+    the old figure. batmonitor-statusline asks the same before it writes.
+    """
+    if not _recent(quota.get("at") or 0, now, QUOTA_STALE_AFTER):
+        return False
+    for key in ("five_hour", "seven_day"):
+        new, held = live.get(key) or {}, quota.get(key) or {}
+        if new.get("percent") is None or held.get("percent") is None:
+            continue
+        reset = held.get("resets_at") or 0
+        later = (new.get("resets_at") or reset) - reset
+        if later < -60 or (later <= 60 and new["percent"] < held["percent"] - 1):
+            return True
+    return False
+
+
 def _live(quota, now):
     """_adopt_live's body.
 
@@ -1522,7 +1553,7 @@ def _live(quota, now):
     quota = quota or {}
     # The same three tests as _adopt: newer, not from the future, not old.
     if (at <= (quota.get("at") or 0) or at > now + 60
-            or now - at > QUOTA_STALE_AFTER):
+            or now - at > QUOTA_STALE_AFTER or _outdated(live, quota, now)):
         return None
     adopted = dict(quota)
     for key in ("five_hour", "seven_day"):

@@ -1869,6 +1869,26 @@ def main():
         ended = dict(held, five_hour={"percent": 97, "resets_at": now - 30})
         check("live without the window that reset: not taken",
               claude_usage._adopt_live(ended, now), None)
+        # A session at rest has its status line run too, and hands over the
+        # figures of its own last reply under the stamp of now (2.9.9).
+        for label, age, five, seven, want in (
+                ("a lower figure of the same window is an older one: not taken",
+                 30, {"percent": 20, "resets_at": now + 3600}, None, None),
+                ("a week's lower figure says so as well",
+                 30, {"percent": 38, "resets_at": now + 3600},
+                 {"percent": 30, "resets_at": now + 86400}, None),
+                ("nor one of the window before",
+                 30, {"percent": 90, "resets_at": now + 3600 - 18000}, None, None),
+                ("under by a rounding: taken",
+                 30, {"percent": 36.4, "resets_at": now + 3600.4}, None, 36.4),
+                ("lower in the window after: taken",
+                 30, {"percent": 2, "resets_at": now + 3600 + 18000}, None, 2),
+                ("lower than figures no longer current: taken",
+                 700, {"percent": 20, "resets_at": now + 3600}, None, 20)):
+            with open(claude_usage.LIVE_PATH, "w") as fh:
+                json.dump({"at": now - 1, "five_hour": five, "seven_day": seven}, fh)
+            got = claude_usage._adopt_live(dict(held, at=now - age), now)
+            check("live " + label, got and got["five_hour"]["percent"], want)
         os.remove(claude_usage.LIVE_PATH)
         claude_usage.LIVE_PATH = old_live
         if saved is None and os.path.exists(quota_path):

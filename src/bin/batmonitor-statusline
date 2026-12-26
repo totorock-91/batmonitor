@@ -61,6 +61,39 @@ def write(path, doc):
             pass
 
 
+# How long the figures on file outrank an older reading: QUOTA_STALE_AFTER in
+# claude_usage.py.
+CURRENT = 600.0
+
+
+def outdated(live, now):
+    """Whether the figures on file are of a later reply than these.
+
+    This command also runs without a reply - a change of permission mode, a
+    window reaching its reset - and is then handed the figures of this
+    session's last one, however old, while another session has written newer
+    ones. Told apart as claude_usage._outdated does, which says why: a lower
+    percentage in the same window, or an earlier reset (2.9.9). Asked here
+    too, for the window opened later and whatever else reads the file.
+    """
+    try:
+        with open(LIVE_PATH) as fh:
+            held = json.load(fh)
+        if not 0 <= now - held["at"] < CURRENT:
+            return False
+        for key in ("five_hour", "seven_day"):
+            new, old = live[key], held.get(key)
+            if not new or not old:
+                continue
+            reset = old["resets_at"] or 0
+            later = (new["resets_at"] or reset) - reset
+            if later < -60 or (later <= 60 and new["percent"] < old["percent"] - 1):
+                return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass                             # no file yet, or not one of ours
+    return False
+
+
 def context(doc):
     """This session's context window, to CONTEXT_DIR/<session id>.json.
 
@@ -147,8 +180,9 @@ def main():
             "seven_day": window(limits.get("seven_day"))}
     if not live["five_hour"] and not live["seven_day"]:
         return
-    live["at"] = time.time()
-    write(LIVE_PATH, live)
+    now = time.time()
+    if not outdated(live, now):
+        write(LIVE_PATH, dict(live, at=now))
 
 
 if __name__ == "__main__":

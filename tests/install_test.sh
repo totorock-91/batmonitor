@@ -80,6 +80,23 @@ check "status line prints the context" test "$said" = "context 54%"
 check "status line writes the session figure" python3 -c 'import json,sys
 d = json.load(open(sys.argv[1]))
 assert d["five_hour"]["percent"] == 40 and d["seven_day"]["percent"] == 49.5 and d["at"] > 0' "$L"
+# The status line also runs without a reply, for a session at rest, with the
+# figures of its own last one: older than what another session wrote since,
+# they are left out (2.9.9). The next reply, or the next window, is not.
+for case in "20 1790764800 40 older, same window: left out" \
+            "90 1790746800 40 of the window before: left out" \
+            "41 1790764800 41 the next reply: written" \
+            "3 1790782800 3 lower, but the window after: written"; do
+    read -r percent resets want what <<<"$case"
+    echo '{"rate_limits": {"five_hour": {"used_percentage": '"$percent"', "resets_at": '"$resets"'}}}' \
+      | env -i HOME="$H" "$H/.local/bin/batmonitor-statusline"
+    check "status line, $what" python3 -c 'import json,sys
+assert json.load(open(sys.argv[1]))["five_hour"]["percent"] == float(sys.argv[2])' "$L" "$want"
+done
+echo '["not ours"]' > "$L"
+echo '{"rate_limits": {"five_hour": {"used_percentage": 7, "resets_at": 1790764800}}}' \
+  | env -i HOME="$H" "$H/.local/bin/batmonitor-statusline"
+check "status line, over a file of another shape: written" grep -q '"percent":7' "$L"
 check "status line writes the session's window size" python3 -c 'import json,sys
 d = json.load(open(sys.argv[1]))
 assert d["size"] == 1000000 and d["pct"] == 54' "$H/.local/state/batmonitor/context/abc-123.json"
