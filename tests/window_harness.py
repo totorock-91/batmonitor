@@ -503,15 +503,22 @@ def shell_label_checks():
           claude_usage._shell_command(["bash", "-c", "eval 'S=\\\n/x && ls'"]),
           "S=/x && ls")
     age, claude_usage.SHELL_MIN_AGE = claude_usage.SHELL_MIN_AGE, 0.0
-    for what, command, want in (
+    build = os.path.join(STATE, "build.sh")
+    with open(build, "w") as fh:
+        fh.write("#!/bin/bash\nsleep 3\ntrue\n")
+    os.chmod(build, 0o755)
+    quoted = [(what, "eval '%s'" % command, want) for what, command, want in (
             ("the program the shell runs", "cd /tmp && sleep 3; true", "sleep 3"),
             ("through a wrapper", "timeout 9 sleep 3; true", "sleep 3"),
             ("through a subshell", "(sleep 3; true) | cat", "sleep 3"),
             ("through a shell given its code", 'timeout 9 bash -c "x=1; sleep 3; true"',
              "sleep 3"),
             ("and that code when it runs nothing", 'bash -c "cd /tmp; read -t 3 x < <(:); '
-             'while :; do :; done"', "read -t 3 x < <(:); while :; do :; done")):
-        script = "eval '%s'" % command
+             'while :; do :; done"', "read -t 3 x < <(:); while :; do :; done"))]
+    # A command of one word reaches the shell without quotes (2.9.9).
+    for what, script, want in quoted + [
+            ("a command of one word, unquoted", "true && eval %s < /dev/null "
+             "&& pwd -P >| /dev/null" % build, "build.sh")]:
         shell = subprocess.Popen(["bash", "-c", script], start_new_session=True)
         try:
             got = None
@@ -540,6 +547,17 @@ def shell_label_checks():
                 except ProcessLookupError:
                     pass
             shell.wait()
+    # Beside them, what a session also starts through a shell: no row.
+    others = [subprocess.Popen(argv, env=dict(os.environ, HOOK="sleep 2"))
+              for argv in (["bash", "-c", '\\eval "\\builtin unset -v X; ${HOOK?}"; true'],
+                           ["sh", "-c", "sleep 2; echo eval && pwd -P"])]
+    time.sleep(0.3)
+    rows = claude_usage._shells(os.getpid(), time.time())
+    check("a hook and a server are no shells of the Bash tool",
+          [row["command"] for row in rows], [])
+    for other in others:
+        other.kill()
+        other.wait()
     claude_usage.SHELL_MIN_AGE = age
     check("code given to a shell, and what is not",
           [claude_usage._inline_code(argv) for argv in (

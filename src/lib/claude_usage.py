@@ -1725,8 +1725,8 @@ def _sessions(now):
 #            agent type. Running until its last assistant line ends the turn,
 #            or its meta says it finished or was stopped (_AGENT_DONE).
 #   shells   children of the session's process running Claude Code's shell
-#            wrapper (`eval '<command>'`), which leaves out MCP servers and
-#            hooks, alive for SHELL_MIN_AGE or more.
+#            wrapper (`eval '<command>'`, see _is_tool_shell), which leaves
+#            out MCP servers and hooks, alive for SHELL_MIN_AGE or more.
 #
 # A shell is shown whether it runs in the background or in the foreground.
 # Telling the two apart was the first plan and nothing on the process tells
@@ -1965,15 +1965,33 @@ def _tree_ticks(pid, depth=0):
     return total
 
 
+# A command of one word - `make`, `./build.sh` - has nothing in it to quote, and
+# the wrapper leaves it bare: `eval ./build.sh < /dev/null && pwd -P >| …`
+# (2.9.9; seen with 2.1.358). What follows it tells it from a hook, which is an
+# `eval` too, and from a server.
+_BARE_EVAL = re.compile(r"\beval ([^\s'\"]+)(?: < /dev/null)? && pwd -P >\|")
+
+
+def _is_tool_shell(argv):
+    """Whether a command line is that of a shell of Claude Code's Bash tool."""
+    return (len(argv) > 2 and argv[1] == "-c"
+            and os.path.basename(argv[0]).endswith("sh")
+            and ("eval '" in argv[2] or bool(_BARE_EVAL.search(argv[2]))))
+
+
 def _shell_command(argv):
     """What the shell was asked to run, out of Claude Code's wrapper.
 
     The wrapper sources a snapshot of the user's shell and then runs the
     command as `eval '<command>'`, with every quote inside it written as
-    '"'"'. Without that shape the script itself is all there is to show.
+    '"'"' - or bare, see _BARE_EVAL. Without that shape the script itself is
+    all there is to show.
     """
     script = argv[2] if len(argv) > 2 and argv[1] == "-c" else " ".join(argv)
     marker = script.find("eval '")
+    bare = _BARE_EVAL.search(script) if marker < 0 else None
+    if bare:
+        return re.sub(r"\\(.)", r"\1", bare.group(1))
     if marker >= 0:
         body, i = [], marker + len("eval '")
         while i < len(script):
@@ -2120,9 +2138,8 @@ def _shells(pid, now):
         # here until 2.9.8, it kept an empty last argument, so a subshell never
         # had its parent's command line and the row read "bash -c source /…".
         argv = _argv(kid)
-        if (len(argv) < 3 or argv[1] != "-c" or "eval '" not in argv[2]
-                or not os.path.basename(argv[0]).endswith("sh")):
-            continue                             # not a Bash tool shell
+        if not _is_tool_shell(argv):
+            continue
         ticks = _tree_ticks(kid)
         if ticks is None:
             continue
