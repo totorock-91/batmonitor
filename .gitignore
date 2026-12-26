@@ -1,5 +1,6 @@
-# Built by package.sh.
+# Built by package.sh, and by src/windows/build.sh.
 dist/
+build/
 
 __pycache__/
 *.pyc
