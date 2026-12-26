@@ -69,22 +69,28 @@ BATMONITOR_BUILD="$(cygpath -m "$BUILD")" pyinstaller --noconfirm --log-level WA
     --distpath "$BUILD/out" --workpath "$BUILD/work" src/windows/batmonitor.spec
 APP="$BUILD/out/batmonitor"
 
-# The licences of what goes along: the package each library comes from, by name.
+# The licences of what goes along: the package each library comes from, its own
+# licence files where it has any, and one list of them all - version, licence and
+# where the source is, which the LGPL ones ask for.
 mkdir -p "$APP/licenses"
 cp LICENSE "$APP/licenses/batmonitor.txt"
-( find "$APP" -name '*.dll' -printf '/ucrt64/bin/%f\n' | sort -u | while read -r dll; do
-      [ -e "$dll" ] && echo "$dll"
-  done | xargs pacman -Qoq
-  echo mingw-w64-ucrt-x86_64-python-gobject
-  echo mingw-w64-ucrt-x86_64-ttf-adwaita-mono-nerd ) | sort -u | while read -r package; do
-    # Their directory goes by the package's name, or by its library's.
-    for name in "$package" "${package#mingw-w64-ucrt-x86_64-}"; do
-        if [ -d "/ucrt64/share/licenses/$name" ]; then
-            cp -r "/ucrt64/share/licenses/$name" "$APP/licenses/${package#mingw-w64-ucrt-x86_64-}"
-            break
-        fi
+U=mingw-w64-ucrt-x86_64-
+mapfile -t PACKAGES < <({
+    find "$APP" -name '*.dll' -printf '/ucrt64/bin/%f\n' | sort -u | while read -r dll; do
+        if [ -e "$dll" ]; then echo "$dll"; fi
+    done | xargs pacman -Qoq
+    echo "${U}python-gobject"
+    echo "${U}ttf-adwaita-mono-nerd"
+} | sort -u)
+LC_ALL=C pacman -Qi "${PACKAGES[@]}" \
+    | sed -n "s/^Name *: $U/\n/p; s/^\(Version\|URL\|Licenses\) *: /    /p" > "$APP/licenses/PACKAGES.txt"
+pacman -Ql "${PACKAGES[@]}" | sed -n "s|^$U\([^ ]*\) \(/ucrt64/share/licenses/.*[^/]\)$|\1 \2|p" \
+    | while read -r package file; do
+        mkdir -p "$APP/licenses/$package"
+        cp "$file" "$APP/licenses/$package/"
     done
-done
+[ "$(grep -c '^    http' "$APP/licenses/PACKAGES.txt")" -eq "${#PACKAGES[@]}" ] \
+    || fail "a package without its licence line in PACKAGES.txt"
 
 NAME="batmonitor-$VERSION-windows"
 python - "$APP" "$OUT/$NAME.zip" "$NAME" <<'PY'
