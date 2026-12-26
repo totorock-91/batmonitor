@@ -1297,7 +1297,7 @@ facultative »).
 
 ```sh
 tests/check.sh                       # syntaxe, métadonnées KWin, installation (52), banc KWin (98), banc fenêtre (382), shellcheck
-bash tests/check_windows.sh          # sous Windows : banc fenêtre (348), compilation, banc Windows et programme (60)
+bash tests/check_windows.sh          # sous Windows : banc fenêtre (348), compilation, banc Windows et programme (63)
 BENCH_OUT=<fichier> tests/check.sh   # garde les lignes du banc de fenêtre, chaque ok avec ce qu'il a lu
 ./install.sh                         # idempotent, vérifie KWin
 ```

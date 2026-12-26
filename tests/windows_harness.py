@@ -264,6 +264,7 @@ def program_checks(exe):
     """The compiled program, copied where nothing of the build is, with a PATH
     that holds Windows alone and a ~/.claude of its own."""
     print("-- the program itself: %s --" % exe)
+    win.user32.SetProcessDPIAware()              # or Windows gives it scaled sizes
     home = os.path.join(STATE, "a folder é")
     shutil.copytree(os.path.dirname(exe), home)
     exe = os.path.join(home, os.path.basename(exe))
@@ -317,10 +318,30 @@ def program_checks(exe):
         check("and says so in its log", until(lambda: "started (%s)" % version in logged()), True)
         check("taking the status line's figures",
               until(lambda: "quota now follows Claude Code's status line" in logged()), True)
+        # At the screen's own scale, which GTK leaves half done: see text_scale.
+        # Between the least grid, on a machine with no gpu, and the usual one.
+        time.sleep(1)
+        box, dpi = W.RECT(), win.user32.GetDpiForWindow(W.HWND(window()))
+        win.user32.GetWindowRect(W.HWND(window()), C.byref(box))
+        width = (box.right - box.left) * 96.0 / dpi
+        check("as wide as its text asks on a screen at %d dpi (%d)" % (dpi, width),
+              640 < width < 840, True)
+
+        def spent(seconds=2.0):
+            before = win.ticks(first.pid)
+            time.sleep(seconds)
+            return (win.ticks(first.pid) - before) / seconds           # % of a core
+        shown = spent()
+        win.user32.ShowWindow(W.HWND(window()), 6)                     # MINIMIZE
+        time.sleep(0.5)
+        hidden = spent()
+        check("minimised it stops drawing (%.1f%% of a core, %.1f%% shown)" % (hidden, shown),
+              hidden < shown / 3, True)
         second = subprocess.Popen([exe], env=env)
         check("a second start leaves it at one window", second.wait(30), 0)
         check("the first one still there", first.poll(), None)
-        time.sleep(1)
+        check("and brought back from the taskbar",
+              until(lambda: not win.user32.IsIconic(window()), 5), True)
         win.user32.PostMessageW(W.HWND(window()), 0x10, 0, 0)          # WM_CLOSE
         check("closed as the taskbar closes it", first.wait(30), 0)
     finally:
