@@ -257,6 +257,52 @@ def copied_reply_checks():
         shutil.rmtree(claude, ignore_errors=True)
 
 
+def synthetic_checks():
+    """A line Claude Code writes itself - an API error, a limit reached - is
+    no reply of a model (2.9.9): its model is "<synthetic>", and the box said
+    so in its border until the next reply, for hours at night."""
+    note("-- transcripts: a line that is no model's reply names no model --")
+    claude = tempfile.mkdtemp(prefix="batmonitor-claude-")
+    saved = claude_usage.CLAUDE_DIR
+    project = os.path.join(claude, "projects", "-bench")
+    os.makedirs(project)
+    now = time.time()
+    state = {"buckets": {}, "files": {}}
+
+    def line(n, age, model, tokens, **entry):
+        return json.dumps(dict({
+            "type": "assistant", "sessionId": "s1",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - age)),
+            "message": {"id": "m%d" % n, "model": model,
+                        "usage": {"input_tokens": tokens, "output_tokens": tokens,
+                                  "cache_read_input_tokens": 0,
+                                  "cache_creation_input_tokens": 0}}}, **entry)) + "\n"
+
+    def said(*lines):
+        with open(os.path.join(project, "s1.jsonl"), "a") as fh:
+            fh.writelines(lines)
+        claude_usage._LISTED = (-claude_usage.LIST_TTL, [])
+        claude_usage._scan(state, now)
+        return state["meta"].get("model"), state["meta"].get("effort")
+
+    try:
+        claude_usage.CLAUDE_DIR = claude
+        check("a reply names its model and effort",
+              said(line(1, 60, "claude-opus-5-6", 10, effort="high")),
+              ("claude-opus-5-6", "high"))
+        check("an API error after it changes neither",
+              said(line(2, 30, "<synthetic>", 0, isApiErrorMessage=True)),
+              ("claude-opus-5-6", "high"))
+        check("nor the context its session carries", state["sessions"]["s1"][2], 10)
+        check("the next reply does", said(line(3, 10, "claude-haiku-5-5", 10, effort="low")),
+              ("claude-haiku-5-5", "low"))
+    finally:
+        claude_usage.CLAUDE_DIR = saved
+        claude_usage._DORMANT.clear()
+        claude_usage._LISTED = (-claude_usage.LIST_TTL, [])
+        shutil.rmtree(claude, ignore_errors=True)
+
+
 def context_size_checks():
     """The size a session without one borrows (claude_usage.
     _latest_window_size): the newest file's, and worked out again only when
@@ -1406,6 +1452,7 @@ def main():
 
     scan_checks()
     copied_reply_checks()
+    synthetic_checks()
     context_size_checks()
     markup_checks()
     rtk_checks()

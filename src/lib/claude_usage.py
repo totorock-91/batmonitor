@@ -631,6 +631,13 @@ def _transcripts():
 _BUCKETS_GEN = 0
 
 
+# The model on a line Claude Code writes itself, in a reply's place: an API
+# error, a limit reached. Every count on it is zero. Taken for the latest
+# reply until 2.9.9, it put "<synthetic>" where the model goes until the next
+# one, which a limit reached puts hours away.
+SYNTHETIC = "<synthetic>"
+
+
 def _count(usage, key):
     """A token count as a non-negative int, whatever the line says."""
     value = usage.get(key)
@@ -804,7 +811,9 @@ def _scan(state, now):
                         row[2] = context
                         row[3] = max(row[3], context)
                 # The most recent line wins: this is "what am I running right now".
-                if stamp >= meta.get("at", 0) and not sidechain:
+                # Of the replies a model made: see SYNTHETIC.
+                if (stamp >= meta.get("at", 0) and not sidechain
+                        and model != SYNTHETIC):
                     meta = {
                         "at": stamp,
                         "model": model,
