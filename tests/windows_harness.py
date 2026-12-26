@@ -312,6 +312,9 @@ def program_checks(exe):
     def window():
         return win.user32.FindWindowW("gdkSurfaceToplevel", "batmonitor")
 
+    if win.kernel32.OpenMutexW(0x100000, False, "Local\\org.totorock.batmonitor"):
+        print("skip  the program's window: a batmonitor is open, and there is one a machine")
+        return
     first = subprocess.Popen([exe], env=env)
     try:
         check("the window opens", until(window), True)
