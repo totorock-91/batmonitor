@@ -52,6 +52,12 @@ import box                                       # noqa: E402
 import claude_usage                              # noqa: E402
 import frame                                     # noqa: E402
 
+# Windows has no KWin, no session bus and no SIGTERM: what goes through them is
+# done by win.py there, or left out (2.10.0).
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    import win                                   # noqa: E402
+
 # A frame costs about 5ms of one core, measured 2026-09-22 on the running
 # window: 5.0% at ten frames a second, 2.5% at five, exactly linear. Do not
 # take the figure from timing box.build() alone - that says 2.2ms (1.57 to
@@ -99,6 +105,11 @@ claude_usage.DAEMON = True
 # on most desktops, DejaVu Sans Mono is the old reliable, and `monospace` is
 # whatever fontconfig calls mono when none of the three are there.
 FONT_FAMILY = "Adwaita Mono, Noto Sans Mono, DejaVu Sans Mono, monospace"
+if WINDOWS:
+    # No font of Windows' own has the braille the graphs are made of, so the
+    # program carries Adwaita Mono in fonts/ (see _load_fonts). Consolas, the
+    # sources run without it, draws them in blocks.
+    FONT_FAMILY = "AdwaitaMono Nerd Font Mono, Consolas"
 # Under this the braille graph stops being a shape and the meters stop being
 # readable; over it the box is a poster.
 #
@@ -110,6 +121,11 @@ FONT_FAMILY = "Adwaita Mono, Noto Sans Mono, DejaVu Sans Mono, monospace"
 # the drawing cannot be squeezed past readable in the first place.
 MIN_CELL = 7.0
 MAX_CELL = 40.0
+# What one pixel of these figures is on this screen. GTK scales by whole numbers
+# on Windows: on a screen set to 150%, which most laptops are, it draws at 100%,
+# and text at fourteen pixels came out a third smaller than everybody else's.
+UNIT = win.text_scale() if WINDOWS else 1.0
+MIN_CELL, MAX_CELL = MIN_CELL * UNIT, MAX_CELL * UNIT
 PAD = 10
 # The most grid the window hands the drawing, in cells, however much room it
 # has. Both halves of a frame grow with the grid - measured 2026-10-16,
@@ -138,7 +154,7 @@ FILL_MAX_CELLS = 240 * 60
 # that day was mostly not this but a zoom of 36.4 kept in window.json since
 # 2026-10-01 - a window of 1940x521 that ran off the bottom of the screen.
 # Ctrl 0 drops a kept zoom and comes back here.
-DEFAULT_CELL = 14.0
+DEFAULT_CELL = 14.0 * UNIT
 # A tenth per notch, which is what a terminal's ctrl-+ does. Steps rather than
 # a fixed list: the cell is a float here, so there is nothing to snap to.
 ZOOM_STEP = 1.1
@@ -163,6 +179,10 @@ MACHINE_RISE = -3072
 # (claude_usage.QUOTA_TTL) whatever this says; this is only how soon a
 # change is noticed.
 QUIET_SECONDS = 10
+
+# How long the icon a notification comes from stays by the clock, on Windows:
+# taken away, it takes a notification still on screen with it.
+NOTICE_SECONDS = 20
 
 # How often a window the KWin script says is covered draws (2.5.0) - see
 # _set_covered. Slowed and never stopped: the script tells opaque from
@@ -214,7 +234,7 @@ ZOOM_PATH = os.path.join(frame.STATE_DIR, "window.json")
 # it, and the "Versions" section of README.md says what each one changed.
 # Numbered from 1.0.2 on (2026-09-30); the two before it were numbered after
 # the fact.
-VERSION = "2.9.9"
+VERSION = "2.10.0"
 
 # The GTK application id. Also the name of the menu entry and of the icon:
 # on Wayland that name is how KWin ties the window to both.
@@ -336,6 +356,21 @@ class MarkedLabel(Gtk.Label):
                                and rect[1] <= y < rect[1] + rect[3])
 
 
+FONTS = os.path.join(os.path.dirname(box.__file__), "fonts")
+
+
+def _load_fonts(widget):
+    """The fonts in FONTS, for this process alone: none is installed, and none
+    is there but in the Windows program."""
+    fonts = widget.get_pango_context().get_font_map()
+    for name in sorted(os.listdir(FONTS)) if os.path.isdir(FONTS) else ():
+        if name.endswith(".ttf"):
+            try:
+                fonts.add_font_file(os.path.join(FONTS, name))
+            except GLib.Error as exc:
+                frame.log("font %s not loaded: %s" % (name, exc.message))
+
+
 def _load_css(provider, text):
     """load_from_string where GTK has it (4.12 on), load_from_data before.
 
@@ -402,7 +437,7 @@ def _save_window(**changes):
         tmp = ZOOM_PATH + ".tmp"
         with open(tmp, "w") as fh:
             json.dump(state, fh)
-        os.replace(tmp, ZOOM_PATH)
+        claude_usage._replace(tmp, ZOOM_PATH)
     except OSError as exc:                       # a zoom is not worth a crash
         frame.log("window state not saved: %r" % (exc,))
 
@@ -438,6 +473,14 @@ class Window(Gtk.ApplicationWindow):
         handle = Gtk.WindowHandle()              # drag the body to move it
         handle.set_child(scroller)
         self.set_child(handle)
+        # The height a title bar inside the window takes from the drawing. KWin
+        # draws it round the window: none. On Windows it is GTK's own, dark like
+        # what is under it, and its height is read once it is up: _on_layout.
+        self._bar = 0
+        if WINDOWS:
+            Gtk.Settings.get_default().set_property("gtk-interface-color-scheme",
+                                                    Gtk.InterfaceColorScheme.DARK)
+        _load_fonts(self)
         _exact_letters(self)                     # before anything is measured
         self.ratio = self._advance_ratio()
         # A ceiling on the cell, or None for "whatever fits". Read back from
@@ -462,11 +505,13 @@ class Window(Gtk.ApplicationWindow):
             Gtk.StyleContext.add_provider_for_display(
                 display, self._css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
         self._shape = None                       # (cols, rows) last sized for
+        self._margin = (0, 0)                    # the shadow's pixels: see _ask_size
         # Whether batmonitor-open brings this window up with every claude
         # session: the tick in the bottom border (box.OPEN_WITH_CLAUDE).
         # Yes unless window.json says no.
         self.open_with_claude = _window_state().get("open_with_claude") is not False
-        box.OPEN_WITH_CLAUDE = self.open_with_claude
+        # No tick on Windows: nothing is installed there to open the window.
+        box.OPEN_WITH_CLAUDE = None if WINDOWS else self.open_with_claude
         box.TICK_MARKS = self._tick_marks()
         box.BRAILLE_FITS = self._fits("⣿", "⠀")
         self._pointing = False                   # the hand cursor is up
@@ -654,8 +699,36 @@ class Window(Gtk.ApplicationWindow):
             cell = round(max(MIN_CELL, min(float(cell), MAX_CELL)), 3)
         self.zoom = cell
         _save_zoom(cell)
-        self.set_default_size(*self._size_for(cell or DEFAULT_CELL))
+        self._ask_size(*self._size_for(cell or DEFAULT_CELL))
         self.refresh()
+
+    def _ask_size(self, width, height):
+        """Ask for a window of that size. On Windows GTK takes a default size
+        for a window not up yet and forgets it for one that is, so Windows is
+        asked itself, and for the shadow GTK draws round the window as well."""
+        self.set_default_size(width, height)
+        if WINDOWS and self.get_mapped() and not self.is_maximized():
+            scale = self.get_surface().get_scale()
+            win.resize(round((width + self._margin[0]) * scale),
+                       round((height + self._margin[1]) * scale))
+
+    def _on_layout(self, _surface, width, height):
+        """Windows only, after GTK's own handler, which has just given the window
+        its share of the surface and the drawing its share of the window."""
+        self._margin = (width - self.get_width(), height - self.get_height())
+        bar = self.get_height() - self.get_child().get_height()
+        if bar != self._bar:
+            opening, self._bar = not self._bar, bar
+            GLib.idle_add(self._make_room, opening)
+
+    def _make_room(self, opening):
+        """The title bar has a height, which nothing had counted: the least size
+        again, and as the window opens the room for it."""
+        self._shape = None
+        if opening:
+            self._ask_size(*self._size_for(self.zoom or DEFAULT_CELL))
+        self.refresh()
+        return False
 
     def _size_for(self, cell):
         """The window that holds the whole box at `cell`, within the screen.
@@ -671,7 +744,7 @@ class Window(Gtk.ApplicationWindow):
         cols = self.min_cols or 77
         rows = self.min_rows or 15
         width = int(round(cols * self.ratio * cell)) + 2 * PAD
-        height = int(round(rows * cell)) + 2 * PAD
+        height = int(round(rows * cell)) + 2 * PAD + self._bar
         area = self._monitor_area()
         if area is not None:
             width = min(width, int(area.width * 0.95))
@@ -763,6 +836,8 @@ class Window(Gtk.ApplicationWindow):
                 self._start_ticking()
 
         surface.connect("notify::state", on_state)
+        if WINDOWS:
+            surface.connect("layout", self._on_layout)
         on_state()
 
     # --- covered, by the KWin script's word ----------------------------------
@@ -777,6 +852,8 @@ class Window(Gtk.ApplicationWindow):
         the older call it replaces warns at every start there, into
         window.log, and is all Ubuntu 24.04 has.
         """
+        if WINDOWS:                              # GLib would start a bus for it
+            return
         try:
             info = Gio.DBusNodeInfo.new_for_xml(COVER_XML).interfaces[0]
         except GLib.Error as exc:
@@ -876,7 +953,7 @@ class Window(Gtk.ApplicationWindow):
 
     def _room(self, size=None):
         width, height = size or (self.get_width(), self.get_height())
-        return width - 2 * PAD, height - 2 * PAD
+        return width - 2 * PAD, height - 2 * PAD - self._bar
 
     def _plan(self, size=None):
         """(cell, cols, rows): the cell, and the grid it fills the window
@@ -922,12 +999,12 @@ class Window(Gtk.ApplicationWindow):
         self._shape = shape
         self.set_size_request(
             int(self.min_cols * self.ratio * MIN_CELL) + 2 * PAD,
-            int(self.min_rows * MIN_CELL) + 2 * PAD)
+            int(self.min_rows * MIN_CELL) + 2 * PAD + self._bar)
         if self.zoom:
             # The box grew or shrank while zoomed: give it the room for the
             # cell that was asked for. The KWin script follows the height -
             # its harness covers exactly this, "box changes its own height".
-            self.set_default_size(*self._size_for(self.zoom))
+            self._ask_size(*self._size_for(self.zoom))
 
     def _notify(self, title, body):
         """Tell the desktop, over D-Bus, and do not wait for the answer.
@@ -939,6 +1016,11 @@ class Window(Gtk.ApplicationWindow):
         and icon in Plasma's history.
         """
         frame.log("notified: %s - %s" % (title, body))
+        if WINDOWS:
+            if not win.notify(title, body):
+                frame.log("notification not sent: refused by Windows")
+            GLib.timeout_add_seconds(NOTICE_SECONDS, win.end_notice)
+            return
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         except GLib.Error as exc:
@@ -1081,13 +1163,16 @@ def main():
     # below was never written, and a window closed on purpose left the same
     # trace as a crash - one "started" line and nothing after it. Seen on
     # 2026-09-28 for two windows in a row.
-    _signal_add(signal.SIGTERM, _quit_on_signal, app)
+    if not WINDOWS:                              # which asks the window to close
+        _signal_add(signal.SIGTERM, _quit_on_signal, app)
     frame.log("window %d started (%s)" % (os.getpid(), VERSION))
     code = app.run([])
     # Whatever was counted since the last periodic save. Here rather than in
     # a close handler because both ways out - the window closed, SIGTERM -
     # come back through app.run().
     claude_usage.flush()
+    if WINDOWS:
+        win.end_notice()
     # The other end of the same line, and it is not decoration. On 2026-09-22
     # a window disappeared during a run of changes with no coredump, nothing
     # on stderr and nothing in the journal - and there was no way to tell a
