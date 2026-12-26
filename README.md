@@ -583,7 +583,7 @@ relaie `SUSPENDED` qu'à la minimisation.
 - **Aucune police de Windows n'a le braille** : le programme porte Adwaita Mono
   (`fonts/`, licence OFL). Les sources lancées sans elle dessinent en blocs.
 - Le dessin y est logiciel (cairo) : GTK n'y a pas pris la carte graphique sur la
-  machine d'essai.
+  machine d'essai. Mesuré là : 5 à 6 % d'un cœur, 0 % réduite.
 - Les compteurs de performance se demandent par leur nom anglais
   (`PdhAddEnglishCounterW`) : ceux que Windows montre sont traduits.
 - L'outil PowerShell de Claude Code se reconnaît à `__claudeCodeScript` dans sa
