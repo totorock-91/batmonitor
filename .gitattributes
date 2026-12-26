@@ -1,0 +1,2 @@
+# Linux line ends everywhere, checked out on Windows too: bash refuses the others.
+* text=auto eol=lf
