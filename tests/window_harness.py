@@ -303,6 +303,61 @@ def synthetic_checks():
         shutil.rmtree(claude, ignore_errors=True)
 
 
+def unsaved_checks():
+    """A scan that cannot be written is kept in memory (2.9.9): with no file
+    to read back, every frame read every transcript again, whole."""
+    note("-- transcripts: a scan that cannot be saved is not made again --")
+    claude = tempfile.mkdtemp(prefix="batmonitor-claude-")
+    names = ("CLAUDE_DIR", "STATE_PATH", "_CACHED_STATE", "_usage_lines", "log",
+             "REFRESH_SECONDS", "SAVE_SECONDS")
+    saved = [getattr(claude_usage, n) for n in names]
+    project = os.path.join(claude, "projects", "-bench")
+    os.makedirs(project)
+    now = time.time()
+    with open(os.path.join(project, "s1.jsonl"), "w") as fh:
+        fh.write(json.dumps({
+            "type": "assistant", "sessionId": "s1",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 60)),
+            "message": {"id": "m1", "model": "claude-opus-5-6",
+                        "usage": {"input_tokens": 10, "output_tokens": 5}}}) + "\n")
+    reads, said = [], []
+
+    def counting(*args):
+        reads.append(args[1])
+        return saved[3](*args)
+
+    try:
+        claude_usage.CLAUDE_DIR = claude
+        # A file where its directory should be: refused to root as well.
+        blocker = os.path.join(claude, "state")
+        with open(blocker, "w"):
+            pass
+        claude_usage.STATE_PATH = os.path.join(blocker, "claude-usage.json")
+        claude_usage._CACHED_STATE = None
+        claude_usage._usage_lines = counting
+        claude_usage.log = said.append
+        claude_usage.REFRESH_SECONDS = claude_usage.SAVE_SECONDS = 0.5
+        claude_usage._LISTED = (-claude_usage.LIST_TTL, [])
+        counts = [claude_usage.collect(now + i)["messages"] for i in range(4)]
+        check("four frames: the reply counted, its transcript read once",
+              (counts, len(reads)), ([1, 1, 1, 1], 1))
+        check("said once", len(said), 1)
+        os.remove(blocker)
+        claude_usage.collect(now + 5)
+        with open(claude_usage.STATE_PATH) as fh:
+            kept = json.load(fh)
+        check("written as soon as it can be", len(kept["buckets"]), 1)
+        os.remove(claude_usage.STATE_PATH)
+        claude_usage.collect(now + 6)
+        check("and the state thrown away by hand still starts again", len(reads), 2)
+    finally:
+        for n, v in zip(names, saved):
+            setattr(claude_usage, n, v)
+        claude_usage._DORMANT.clear()
+        claude_usage._LISTED = (-claude_usage.LIST_TTL, [])
+        shutil.rmtree(claude, ignore_errors=True)
+
+
 def context_size_checks():
     """The size a session without one borrows (claude_usage.
     _latest_window_size): the newest file's, and worked out again only when
@@ -1471,6 +1526,7 @@ def main():
     scan_checks()
     copied_reply_checks()
     synthetic_checks()
+    unsaved_checks()
     context_size_checks()
     markup_checks()
     rtk_checks()

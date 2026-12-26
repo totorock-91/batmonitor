@@ -411,6 +411,13 @@ def _short_model(name):
 # different (inode, mtime, size) and is read on the very next frame. The stat
 # is taken from the open descriptor, so what it describes is exactly what is
 # about to be parsed, whatever lands in between.
+#
+# An identity of None is a state no file holds, because it could not be
+# written (2.9.9): kept in hand until a save goes through. Dropped until then,
+# it left every frame to start from nothing where no older file was there to
+# read - a first start or a new STATE_VERSION, on a full disk or a directory
+# that takes no writing - and to read every transcript whole, five times a
+# second.
 _CACHED_STATE = None
 
 
@@ -453,6 +460,8 @@ def _usable(state):
 
 def _load_state():
     global _CACHED_STATE
+    if _CACHED_STATE is not None and _CACHED_STATE[0] is None:
+        return _CACHED_STATE[1]
     try:
         with open(STATE_PATH) as fh:
             st = os.fstat(fh.fileno())
@@ -492,11 +501,15 @@ def _save_state(state):
         # off this rather than parsing back the document this process produced.
         st = os.stat(STATE_PATH)
         _CACHED_STATE = ((st.st_ino, st.st_mtime_ns, st.st_size), state)
-    except OSError:
+    except OSError as exc:
         try:
             os.unlink(tmp)
         except OSError:
             pass
+        # Said when it starts, not at every try.
+        if _CACHED_STATE is None or _CACHED_STATE[0] is not None:
+            log("the scan could not be saved, kept in memory: %r" % exc)
+        _CACHED_STATE = (None, state)
 
 
 def flush():
