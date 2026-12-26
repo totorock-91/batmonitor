@@ -265,8 +265,8 @@ BRAILLE = tuple(chr(0x2800 + bits) for bits in range(256))
 # btop's `graph_symbol`. Braille packs two samples into every cell and is the
 # default, but it needs a font carrying U+28xx, and a machine without one would
 # draw a screen of tofu boxes - worse than a coarser graph. Blocks need nothing
-# beyond U+258x, which every monospace font has; the installer picks between
-# them by looking for a braille-capable font.
+# beyond U+258x, which every monospace font has; box.apply_settings picks
+# between them, by what the window measured (box.BRAILLE_FITS).
 GRAPH_SYMBOL = "braille"
 BLOCK_FILL = (" ", "\u2581", "\u2582", "\u2583", "\u2584",
               "\u2585", "\u2586", "\u2587", "\u2588")

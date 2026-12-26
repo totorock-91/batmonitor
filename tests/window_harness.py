@@ -642,6 +642,15 @@ def toggle_checks():
         return Pango.parse_markup(row, -1, "\0")[2].replace("\u00a0", " ")
 
     saved = (box.OPEN_WITH_CLAUDE, box.TICK_MARKS)
+    # A machine of our own: how long its line is decides whether the graph view
+    # has room for the tick, and a virtual machine has no gpu to put on it
+    # (the first CI run, 2.9.9).
+    readings = (frame.read_cpu_info, frame.read_gpu_info)
+    frame.read_cpu_info = lambda: {"temp": 40.0, "freq": 2900.0, "freq_max": 5200.0,
+                                   "uptime": None}
+    frame.read_gpu_info = lambda: {"busy": 4, "temps": {"edge": (56.0, 100.0)},
+                                   "vram_used": 1 << 30, "vram_total": 8 << 30}
+    box._READINGS.clear()
     try:
         box.OPEN_WITH_CLAUDE = None
         rows, _, _ = box.build(0, "boxes")
@@ -665,6 +674,14 @@ def toggle_checks():
         foot = plain(rows[-1])
         check("graph at its own width: the machine line, no tick",
               ("open with" in foot, foot.startswith("╰──── cpu")), (False, True))
+        frame.read_gpu_info = lambda: None
+        box._READINGS.clear()
+        rows, cols, _ = box.build(0, "graph")
+        check("a machine with no gpu: a shorter line, and room for the tick",
+              ("open with" in plain(rows[-1]), "gpu" in plain(rows[-1])), (True, False))
+        frame.read_gpu_info = lambda: {"busy": 4, "temps": {}, "vram_used": 1 << 30,
+                                       "vram_total": 8 << 30}
+        box._READINGS.clear()
         rows, cols, _ = box.build(150, "graph")
         foot = plain(rows[-1])
         check("graph with room: the machine line, then the tick",
@@ -672,6 +689,8 @@ def toggle_checks():
                len(foot)), (True, True, 150))
     finally:
         box.OPEN_WITH_CLAUDE, box.TICK_MARKS = saved
+        frame.read_cpu_info, frame.read_gpu_info = readings
+        box._READINGS.clear()
 
     note("-- the open-with-claude tick: what the hook makes of it --")
     source = open(os.path.join(ROOT, "src", "bin", "batmonitor-open")).read().rstrip()
@@ -1593,6 +1612,25 @@ def main():
         check("on by default, nothing saved", w.open_with_claude, True)
         check("marks a cell wide, or ASCII",
               box.TICK_MARKS in (("☑", "☐"), ("[x]", "[ ]")), True)
+        # Braille too, whose cells every graph is made of: DejaVu Sans Mono
+        # has none, and what stood in for it was wider (2.9.9).
+        check("a glyph the font has fits, one from a proportional face does not",
+              (w._fits("─", "■"), w._fits("ﷺ")), (True, False))
+        check("braille measured at the start", box.BRAILLE_FITS, w._fits("⣿", "⠀"))
+        fits, symbols = box.BRAILLE_FITS, []
+        for measured, conf in ((True, ""), (False, ""), (False, 'graph_symbol = "braille"'),
+                               (True, 'graph_symbol = "block"')):
+            box.BRAILLE_FITS = measured
+            write_conf(conf + "\n")
+            frame.reset_frame_caches()
+            box.apply_settings()
+            symbols.append(render.GRAPH_SYMBOL)
+        check("graphs in braille where it fits, in blocks where not, and as "
+              "box.conf says when it does", symbols, ["braille", "block", "braille", "block"])
+        box.BRAILLE_FITS = fits
+        os.remove(CONF)
+        frame.reset_frame_caches()
+        box.apply_settings()
         rect = lab.toggle_rect()
         check("the tick is somewhere to click", bool(rect and rect[2] > 0 and rect[3] > 0), True)
         if rect:
@@ -2117,7 +2155,9 @@ def main():
               box.cpu_load(t0 + box.CPU_WINDOW + box.CPU_STALE + 1), None)
         box._JIFFIES, box._JIFFIES_AT, box._LOAD = held
         # The carpet: one dot under every point taken, none under the
-        # padding before the first one - and none in the burn graph.
+        # padding before the first one - and none in the burn graph. Drawn in
+        # braille whatever this machine's font: every frame sets it again.
+        render.GRAPH_SYMBOL = "braille"
         quiet = render.graph_rows([0.0, 0.0], 4, 2, render.CPU_GRAD, floor=True)
         check("floor: a dot under the points taken, none before",
               "".join(c[0] for c in quiet[-1]), "⠀⠀⠀⣀")
@@ -2140,6 +2180,7 @@ def main():
         check("system: the net square too", "─ net " in "".join(lines), True)
 
         note("-- the net square: download up, upload down --")
+        render.GRAPH_SYMBOL = "braille"
         D, U = render.NET_DOWN_GRAD, render.NET_UP_GRAD
         text = lambda rows: ["".join(c[0] for c in r) for r in rows]
         check("net: nothing taken yet, a dim line across the middle",
@@ -2237,6 +2278,11 @@ def main():
     def resized():
         try:
             w = state["w"]
+            # The size asked for, given time to come: a machine without a GPU
+            # draws in software, and half a second was not enough (2.9.9).
+            state["waited"] = state.get("waited", 0) + 1
+            if (w.get_width(), w.get_height()) != (1382, 202) and state["waited"] < 10:
+                return True
             note("-- SetCovered over D-Bus, as the KWin script sends it --")
             if not state.get("bus"):
                 note("skip  no session bus")

@@ -449,6 +449,7 @@ class Window(Gtk.ApplicationWindow):
         self.open_with_claude = _window_state().get("open_with_claude") is not False
         box.OPEN_WITH_CLAUDE = self.open_with_claude
         box.TICK_MARKS = self._tick_marks()
+        box.BRAILLE_FITS = self._fits("⣿", "⠀")
         self._pointing = False                   # the hand cursor is up
         self.refresh()                           # sets cols/rows to size from
         self.set_default_size(*self._size_for(self.zoom or DEFAULT_CELL))
@@ -579,17 +580,22 @@ class Window(Gtk.ApplicationWindow):
 
     def _tick_marks(self):
         """☑ and ☐ where this font draws them as wide as "M", the ASCII pair
-        otherwise - see box.TICK_MARKS. Measured, like _advance_ratio."""
+        otherwise - see box.TICK_MARKS."""
+        return ("☑", "☐") if self._fits("☑", "☐") else ("[x]", "[ ]")
+
+    def _fits(self, *glyphs):
+        """Whether this font draws each of these as wide as "M", and so in
+        the grid's own cells. Measured, like _advance_ratio."""
         desc = Pango.FontDescription(FONT_FAMILY)
         desc.set_absolute_size(100 * Pango.SCALE)
         widths = set()
-        for text in ("M" * 10, "☑" * 10, "☐" * 10):
-            layout = self.create_pango_layout(text)
+        for glyph in ("M",) + glyphs:
+            layout = self.create_pango_layout(glyph * 10)
             layout.set_font_description(desc)
             if layout.get_unknown_glyphs_count():
-                return ("[x]", "[ ]")
+                return False
             widths.add(layout.get_pixel_size()[0])
-        return ("☑", "☐") if len(widths) == 1 else ("[x]", "[ ]")
+        return len(widths) == 1
 
     def _on_scroll(self, controller, _dx, dy):
         if not controller.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK:
