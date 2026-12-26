@@ -492,7 +492,7 @@ class Window(Gtk.ApplicationWindow):
         # box.VIEWS. Not kept between launches - see box.DEFAULT_VIEW.
         self.view = box.DEFAULT_VIEW
         self._opacity = None                     # forces the first CSS load
-        self._notice_id = 0                      # the notification to replace
+        self._notice_id = 0                      # the notification to replace (Windows: its timer)
         self._quiet = None                       # the hidden-window timer
         self._covered = False                    # under another window, says KWin
         self._attrs = None                       # (cell, Pango.AttrList)
@@ -1019,7 +1019,9 @@ class Window(Gtk.ApplicationWindow):
         if WINDOWS:
             if not win.notify(title, body):
                 frame.log("notification not sent: refused by Windows")
-            GLib.timeout_add_seconds(NOTICE_SECONDS, win.end_notice)
+            if self._notice_id:                  # the one before had its own time
+                GLib.source_remove(self._notice_id)
+            self._notice_id = GLib.timeout_add_seconds(NOTICE_SECONDS, self._end_notice)
             return
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -1039,6 +1041,11 @@ class Window(Gtk.ApplicationWindow):
         bus.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
                  "org.freedesktop.Notifications", "Notify", args,
                  GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, -1, None, sent)
+
+    def _end_notice(self):
+        self._notice_id = 0
+        win.end_notice()
+        return False
 
     def _hold_opacity(self):
         """The background alpha, from box.conf, reloaded only when it moves.
