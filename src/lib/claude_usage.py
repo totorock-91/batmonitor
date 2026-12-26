@@ -36,6 +36,15 @@ import os
 import re                     # json imports it already: nothing more to load
 import time
 
+# Windows has neither /proc nor posix_spawn, and holds a file against its owner
+# while somebody reads it: what stands in for them is in win.py (2.10.0). On
+# Linux _SHARED is None, which is open()'s own way.
+if os.name == "nt":
+    import win
+    _SHARED, _replace = win.shared, win.replace
+else:
+    _SHARED, _replace = None, os.replace
+
 
 # glob's own work for the two simple patterns below, without the import: glob
 # pulls in fnmatch, contextlib and the rest for 6ms, which is a quarter of what
@@ -69,7 +78,7 @@ def _json_by_stat(path):
     held = _JSON_CACHE.get(path)
     if held is not None and held[0] == key:
         return held[1]
-    with open(path) as fh:
+    with open(path, encoding="utf-8", opener=_SHARED) as fh:
         data = json.load(fh)
     if len(_JSON_CACHE) > 256:           # session files come and go
         _JSON_CACHE.clear()
@@ -496,7 +505,7 @@ def _save_state(state):
         os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
         with open(tmp, "w") as fh:
             fh.write(json.dumps(state, separators=(",", ":")))
-        os.replace(tmp, STATE_PATH)
+        _replace(tmp, STATE_PATH)
         # What was just written is what is in hand, so the next frame reads it
         # off this rather than parsing back the document this process produced.
         st = os.stat(STATE_PATH)
@@ -725,7 +734,7 @@ def _scan(state, now):
         # characters, and a seek landing inside one would corrupt the decode.
         where = [offset, skipping]
         try:
-            fh = open(path, "rb")
+            fh = open(path, "rb", opener=_SHARED)
         except OSError:
             continue
         with fh:
@@ -1288,12 +1297,22 @@ def reap_children():
     exit status of any child GLib or GTK is watching for itself.
     """
     for pid in list(_CHILDREN):
-        try:
-            done, _ = os.waitpid(pid, os.WNOHANG)
-        except ChildProcessError:
-            done = pid                   # already reaped, or never ours
-        if done:
+        if _finished(pid):
             _CHILDREN.discard(pid)
+
+
+def _finished(pid):
+    try:
+        return os.waitpid(pid, os.WNOHANG)[0] != 0
+    except ChildProcessError:
+        return True                      # already reaped, or never ours
+
+
+def _spawn_refresher():
+    """The child that asks for the quota, as reap_children waits for it."""
+    import sys
+    return os.posix_spawnp(sys.executable, [sys.executable, __file__, "--refresh-quota"],
+                           os.environ)
 
 
 def refresh_quota_async():
@@ -1373,10 +1392,7 @@ def refresh_quota_async():
         with open(QUOTA_LOCK, "w") as fh:
             fh.write(str(os.getpid()))
         locked = True
-        import sys
-        _CHILDREN.add(os.posix_spawnp(
-            sys.executable, [sys.executable, __file__, "--refresh-quota"],
-            os.environ))
+        _CHILDREN.add(_spawn_refresher())
         return True
     except Exception:
         # The lock is the child's to clear, and there is no child: left in
@@ -1395,7 +1411,7 @@ def _write_quota(quota):
         os.makedirs(os.path.dirname(QUOTA_PATH), exist_ok=True)
         with open(tmp, "w") as fh:
             fh.write(json.dumps(quota, separators=(",", ":")))    # see _save_state
-        os.replace(tmp, QUOTA_PATH)
+        _replace(tmp, QUOTA_PATH)
     except OSError:
         try:
             os.unlink(tmp)
@@ -1452,7 +1468,7 @@ def _adopt(quota, now):
         return None
     _ADOPT_SEEN = seen
     try:
-        with open(CLAUDE_JSON) as fh:
+        with open(CLAUDE_JSON, encoding="utf-8", opener=_SHARED) as fh:
             doc = json.load(fh)
         cached = doc["cachedUsageUtilization"]
         fetched = float(cached["fetchedAtMs"]) / 1000.0
@@ -1654,6 +1670,12 @@ def _millis(value):
     return value / 1000.0
 
 
+def _cmdline(pid):
+    """A process's arguments, as bytes. Raises OSError once it is gone."""
+    with open("/proc/%d/cmdline" % pid, "rb") as fh:
+        return fh.read().split(b"\0")
+
+
 def _is_claude(argv):
     """Whether a command line is a Claude Code's, by the program it runs.
 
@@ -1702,8 +1724,7 @@ def _sessions(now):
         if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
             continue
         try:
-            with open("/proc/%d/cmdline" % pid, "rb") as fh:
-                argv = fh.read().split(b"\0")
+            argv = _cmdline(pid)
         except OSError:
             continue                      # the process is gone
         if not _is_claude(argv):
@@ -1871,7 +1892,7 @@ def _agent_reading(path, size, meta_path=None, meta_mtime=0.0):
     """{type, started, context} for a running agent, None for a finished one."""
     meta_path = meta_path or path[:-len(".jsonl")] + ".meta.json"
     try:
-        with open(meta_path) as fh:
+        with open(meta_path, encoding="utf-8", opener=_SHARED) as fh:
             meta = json.load(fh)
     except (OSError, ValueError):
         meta = None
@@ -1879,7 +1900,7 @@ def _agent_reading(path, size, meta_path=None, meta_mtime=0.0):
         meta = {}
     if any(meta.get(flag) is True for flag in _AGENT_DONE):
         return None
-    with open(path, "rb") as fh:
+    with open(path, "rb", opener=_SHARED) as fh:
         start = max(0, size - AGENT_TAIL)
         fh.seek(start)
         lines = fh.read().split(b"\n")
@@ -2117,12 +2138,19 @@ def _running_label(shell, argv):
         if not inner:
             break                                # gone, or a zombie
         code = _inline_code(inner)
-        if inner == outer or ((code or os.path.basename(inner[0]) in _WRAPPERS)
-                              and _children(kids[0])):
+        if inner == outer or ((code or os.path.basename(inner[0]) in _WRAPPERS
+                               or _is_tool_shell(inner)) and _children(kids[0])):
             pid, outer = kids[0], inner
             continue
         return " ".join((_script_label(code) if code else _program_label(inner)).split())
     return _script_label(_shell_command(argv))
+
+
+def _uptime():
+    """Seconds since boot, which _started counts from. Raises what a missing or
+    odd /proc/uptime raises."""
+    with open("/proc/uptime") as fh:
+        return float(fh.read().split()[0])
 
 
 def _started(pid, uptime):
@@ -2142,8 +2170,7 @@ def _shells(pid, now):
     found = []
     seen = set()
     try:
-        with open("/proc/uptime") as fh:
-            uptime = float(fh.read().split()[0])
+        uptime = _uptime()
     except (OSError, ValueError, IndexError):
         return []
     for kid in _children(pid):
@@ -2172,6 +2199,50 @@ def _shells(pid, now):
         del _SHELL_TICKS[kid]
     found.sort(key=lambda s: s["pid"])
     return found
+
+
+if os.name == "nt":
+    # The same questions, answered by Windows. Its processes are held as Popen
+    # objects and not as pids: a pid nobody holds is given out again at once.
+    def _finished(child):                                               # noqa: F811
+        return child.poll() is not None
+
+    def _spawn_refresher():                                             # noqa: F811
+        import sys
+        # Compiled, there is no python to hand this file to: the program calls
+        # itself, and src/windows/launch.py sends it here.
+        script = [] if getattr(sys, "frozen", False) else [os.path.abspath(__file__)]
+        return win.start([sys.executable] + script + ["--refresh-quota"])
+
+    def _argv(pid):                                                     # noqa: F811
+        try:
+            return win.argv(pid)
+        except OSError:
+            return []
+
+    def _cmdline(pid):                                                  # noqa: F811
+        # Node's own script too is written with "\\" here: see _is_claude.
+        return [a.replace("\\", "/").encode("utf-8", "replace") for a in win.argv(pid)[:2]]
+
+    _children, _ticks, _uptime = win.children, win.ticks, win.uptime
+
+    def _started(pid, _uptime):                                         # noqa: F811
+        return win.age(pid)
+
+    # Claude Code's PowerShell tool runs `cmd /c "chcp 65001 & powershell
+    # -Command …"`, the script itself in a variable of the environment that
+    # this name stands for (seen with 2.1.358). Its Bash tool is Git's bash, with
+    # the wrapper it has on Linux.
+    _POWERSHELL = "__claudeCodeScript"
+    _is_bash_shell, _posix_label = _is_tool_shell, _running_label
+
+    def _is_tool_shell(argv):                                           # noqa: F811
+        return any(_POWERSHELL in a for a in argv) or _is_bash_shell(argv)
+
+    def _running_label(shell, argv):                                    # noqa: F811
+        label = _posix_label(shell, argv)
+        # Between two programs, a cmdlet for one: the script is out of reach.
+        return "powershell" if _POWERSHELL in label else label
 
 
 def current_quota(now=None):
