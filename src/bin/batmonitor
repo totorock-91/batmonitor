@@ -349,6 +349,21 @@ def _load_css(provider, text):
         provider.load_from_data(text.encode())
 
 
+def _unhinted_metrics():
+    """Letters as wide as the font says, not rounded to a whole pixel.
+
+    Every size here is worked out of the font's proportions - columns times
+    the cell times _advance_ratio - and GTK 4.14, Ubuntu 24.04's, rounds each
+    letter by default: a fraction of a pixel, times a hundred columns and
+    more, and the drawing was wider than its window and cut on the right
+    (2.9.9, found by the CI). A newer GTK rounds only where its settings ask
+    for it, by gtk-font-rendering.
+    """
+    settings = Gtk.Settings.get_default()
+    if settings is not None and settings.find_property("gtk-hint-font-metrics"):
+        settings.set_property("gtk-hint-font-metrics", False)
+
+
 def _window_state():
     """window.json as a dict, or {} for a file missing or unreadable."""
     try:
@@ -420,6 +435,7 @@ class Window(Gtk.ApplicationWindow):
         handle = Gtk.WindowHandle()              # drag the body to move it
         handle.set_child(scroller)
         self.set_child(handle)
+        _unhinted_metrics()                      # before anything is measured
         self.ratio = self._advance_ratio()
         # A ceiling on the cell, or None for "whatever fits". Read back from
         # the last session before the first frame, so the window opens at the
