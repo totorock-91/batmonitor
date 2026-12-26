@@ -151,10 +151,12 @@ Limites qui restent ailleurs :
   sur un Ubuntu nu, n'a pas de braille : les graphes y sont en blocs
   (`box.BRAILLE_FITS`, mesuré au départ, 2.9.9). Avant, une police plus large
   prenait sa place, et les lignes débordaient ;
-- les lettres gardent leur largeur exacte (`_unhinted_metrics`, 2.9.9) : GTK
-  4.14 l'arrondit au pixel par défaut, et sur cent colonnes le dessin sortait
-  de la fenêtre. Pour le rejouer sur un GTK récent : `gtk-font-rendering=manual`
-  et `gtk-hint-font-metrics=true` dans un `gtk-4.0/settings.ini` ;
+- les lettres gardent leur largeur exacte (`_exact_letters`, 2.9.9) : sans
+  consigne, Pango arrondit chacune au pixel, et sur cent colonnes le dessin
+  sort de la fenêtre. C'est le cas avec GTK 4.14 ; un GTK récent ne le fait que
+  si ses réglages le demandent (`gtk-font-rendering=manual` dans un
+  `gtk-4.0/settings.ini` : de quoi le rejouer). `gtk-hint-font-metrics` n'y
+  change rien en 4.14 : il y est déjà à non ;
 - `~/.local/bin` hors du `PATH` ne gêne pas : le hook a des chemins absolus.
 
 **Revérifier Ubuntu sans Ubuntu.**
