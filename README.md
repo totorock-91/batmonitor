@@ -147,7 +147,10 @@ Limites qui restent ailleurs :
 - la ligne gpu ne connaît qu'amdgpu. Avec Intel ou NVIDIA, le groupe gpu est
   absent et le reste intact ;
 - il faut une police monospace parmi Adwaita Mono, Noto Sans Mono et DejaVu
-  Sans Mono, sinon c'est le `monospace` de fontconfig ;
+  Sans Mono, sinon c'est le `monospace` de fontconfig. DejaVu Sans Mono, seule
+  sur un Ubuntu nu, n'a pas de braille : les graphes y sont en blocs
+  (`box.BRAILLE_FITS`, mesuré au départ, 2.9.9). Avant, une police plus large
+  prenait sa place, et les lignes débordaient ;
 - `~/.local/bin` hors du `PATH` ne gêne pas : le hook a des chemins absolus.
 
 **Revérifier Ubuntu sans Ubuntu.**
@@ -1230,7 +1233,7 @@ facultative »).
 ## Vérifier une modification
 
 ```sh
-tests/check.sh                       # syntaxe, métadonnées KWin, installation (52), banc KWin (98), banc fenêtre (377), shellcheck
+tests/check.sh                       # syntaxe, métadonnées KWin, installation (52), banc KWin (98), banc fenêtre (381), shellcheck
 BENCH_OUT=<fichier> tests/check.sh   # garde les lignes du banc de fenêtre, chaque ok avec ce qu'il a lu
 ./install.sh                         # idempotent, vérifie KWin
 ```
@@ -1377,7 +1380,7 @@ coup.
 
 | version | date | ce qui a changé |
 |---|---|---|
-| **2.9.9** | 2026-12-26 | Revue technique. Une erreur d'API ne met plus `<synthetic>` à la place du modèle. Une session au repos ne ramène plus Session et Week à ses vieux chiffres (status line de batmonitor). Une commande d'un seul mot (`make`) a sa ligne de shell. Un état impossible à écrire reste en mémoire au lieu de tout faire relire à chaque frame. `install.sh` va au bout quand `settings.json` est illisible, et rouvre la fenêtre. Première CI, sur Ubuntu 24.04 et 26.04. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 45 → 52, fenêtre 361 → 377). |
+| **2.9.9** | 2026-12-26 | Revue technique. Une erreur d'API ne met plus `<synthetic>` à la place du modèle. Une session au repos ne ramène plus Session et Week à ses vieux chiffres (status line de batmonitor). Une commande d'un seul mot (`make`) a sa ligne de shell. Un état impossible à écrire reste en mémoire au lieu de tout faire relire à chaque frame. `install.sh` va au bout quand `settings.json` est illisible, et rouvre la fenêtre. Première CI, sur Ubuntu 24.04 et 26.04, qui a trouvé un défaut de plus : sans police qui ait le braille, les graphes sont en blocs au lieu de déborder. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 45 → 52, fenêtre 361 → 381). |
 | 2.9.8 | 2026-12-25 | Revue totale, avec le vrai Claude Code joué hors ligne. Une réponse copiée dans un autre transcript (conversation bifurquée) n'est plus comptée deux fois : Burn, coût et graphe étaient trop hauts (`STATE_VERSION` 13). La barre d'une session redit le pourcentage de Claude Code, rapporté depuis 2.1.336 à la fenêtre d'auto-compactage. Un agent réveillé a sa ligne aussitôt ; un agent arrêté par Claude ne reste plus `busy` dix minutes. Les shells à sous-shell sont nommés. La molette zoome d'un cran par cran. Disques aux noms inhabituels, prix des identifiants datés d'Opus 4 et Sonnet 4. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 43 → 45, fenêtre 335 → 361). |
 | 2.9.7 | 2026-12-24 | Le zoom part de ce qui est dessiné. Dans une fenêtre rétrécie à la main, `Ctrl -` agrandissait le texte et `Ctrl +` défaisait le redimensionnement ; sous une Konsole, il fallait défaire un par un les crans que la largeur avait refusés (331 → 335). |
 | 2.9.6 | 2026-12-23 | Revue totale, et premier dépôt git. Opus 5.6 et Sonnet 5.6 dans les prix (`STATE_VERSION` 12). Une horloge qui recule ne fige plus la fenêtre. Le jeton ne suit plus une redirection. Un `sessionId` d'une autre forme n'est plus recompté à chaque frame. Vérifié avec Claude Code 2.1.357 (313 → 331). |
