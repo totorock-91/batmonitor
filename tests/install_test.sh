@@ -141,8 +141,13 @@ cp "$H/odd.json" "$H/odd.before"
 mkdir -p "$H/oddcfg" && cp "$H/odd.json" "$H/oddcfg/settings.json"
 env -i HOME="$H" PATH=/usr/bin:/bin CLAUDE_CONFIG_DIR="$H/oddcfg" \
     DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
-    bash "$SRC/install.sh" --no-apply >/dev/null 2>&1
+    bash "$SRC/install.sh" --no-apply >"$H/odd.out" 2>&1
+status=$?
 check "odd settings.json left as it was" cmp -s "$H/oddcfg/settings.json" "$H/odd.before"
+# To its end all the same: a window it closed has to be opened again (2.9.9).
+check "odd settings.json: install goes on, and says so at the end" \
+    grep -q "installed, but not the Claude Code hook" "$H/odd.out"
+check "odd settings.json: still an error" test "$status" -eq 1
 
 # The uninstall says what it took out, and only that: beside somebody else's
 # status line it takes the hook alone, and said "hook and status line" until
