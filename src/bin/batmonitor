@@ -349,19 +349,22 @@ def _load_css(provider, text):
         provider.load_from_data(text.encode())
 
 
-def _unhinted_metrics():
-    """Letters as wide as the font says, not rounded to a whole pixel.
+def _exact_letters(widget):
+    """Letters as wide in this widget as the font says, not rounded to a whole
+    pixel.
 
     Every size here is worked out of the font's proportions - columns times
-    the cell times _advance_ratio - and GTK 4.14, Ubuntu 24.04's, rounds each
-    letter by default: a fraction of a pixel, times a hundred columns and
-    more, and the drawing was wider than its window and cut on the right
-    (2.9.9, found by the CI). A newer GTK rounds only where its settings ask
-    for it, by gtk-font-rendering.
+    the cell times _advance_ratio - and Pango rounds each letter unless told
+    not to, which GTK 4.14 (Ubuntu 24.04) leaves as it is and a newer GTK
+    does only where its settings ask for it: a fraction of a pixel, times a
+    hundred columns and more, and the drawing was wider than its window and
+    cut on the right, or short of it (2.9.9, found by the CI). Asked every
+    frame, since GTK sets a widget's context again when a setting moves.
     """
-    settings = Gtk.Settings.get_default()
-    if settings is not None and settings.find_property("gtk-hint-font-metrics"):
-        settings.set_property("gtk-hint-font-metrics", False)
+    context = widget.get_pango_context()
+    if context.get_round_glyph_positions():
+        context.set_round_glyph_positions(False)
+        context.changed()
 
 
 def _window_state():
@@ -435,7 +438,7 @@ class Window(Gtk.ApplicationWindow):
         handle = Gtk.WindowHandle()              # drag the body to move it
         handle.set_child(scroller)
         self.set_child(handle)
-        _unhinted_metrics()                      # before anything is measured
+        _exact_letters(self)                     # before anything is measured
         self.ratio = self._advance_ratio()
         # A ceiling on the cell, or None for "whatever fits". Read back from
         # the last session before the first frame, so the window opens at the
@@ -1008,6 +1011,7 @@ class Window(Gtk.ApplicationWindow):
                 # the readings in place of the box's bottom border.
                 lines[-1] = '<span rise="%d">%s</span>' % (MACHINE_RISE, lines[-1])
             self.label.mark_note = frame.host_note()
+            _exact_letters(self.label)
             self.label.set_markup("\n".join(lines))
             # Built again only when the cell changes; handed over every frame,
             # since not every GTK keeps them across set_markup.

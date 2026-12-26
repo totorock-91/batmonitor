@@ -2298,7 +2298,8 @@ def main():
                 check("wider than the least grid", w.cols > w.min_cols, True)
                 room_w, room_h = w.get_width() - 2 * PAD, w.get_height() - 2 * PAD
                 lw, lh = w.label.get_layout().get_pixel_size()
-                check("laid out no wider than the room", lw <= room_w + 1, True)
+                check("laid out no wider than the room (%d in %d, %d columns, cell %.2f)"
+                      % (lw, room_w, w.cols, w.cell), lw <= room_w + 1, True)
                 check("and less than a column short of it",
                       room_w - lw < w.ratio * w.cell + 1, True)
                 check("no taller than the room", lh <= room_h + 1, True)
