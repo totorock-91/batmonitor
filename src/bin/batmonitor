@@ -474,10 +474,11 @@ class Window(Gtk.ApplicationWindow):
         handle.set_child(scroller)
         self.set_child(handle)
         # The height a title bar inside the window takes from the drawing. KWin
-        # draws it round the window: none. On Windows it is GTK's own, dark like
-        # what is under it, and its height is read once it is up: _on_layout.
+        # draws it round the window: none. On Windows, and on a desktop that
+        # leaves it to the window as GNOME does, it is GTK's own and inside; its
+        # height is read once it is up: _on_layout.
         self._bar = 0
-        if WINDOWS:
+        if WINDOWS:                              # a dark one, like what is under it
             Gtk.Settings.get_default().set_property("gtk-interface-color-scheme",
                                                     Gtk.InterfaceColorScheme.DARK)
         _load_fonts(self)
@@ -713,8 +714,8 @@ class Window(Gtk.ApplicationWindow):
                        round((height + self._margin[1]) * scale))
 
     def _on_layout(self, _surface, width, height):
-        """Windows only, after GTK's own handler, which has just given the window
-        its share of the surface and the drawing its share of the window."""
+        """After GTK's own handler, which has just given the window its share of
+        the surface and the drawing its share of the window."""
         self._margin = (width - self.get_width(), height - self.get_height())
         bar = self.get_height() - self.get_child().get_height()
         if bar != self._bar:
@@ -836,8 +837,7 @@ class Window(Gtk.ApplicationWindow):
                 self._start_ticking()
 
         surface.connect("notify::state", on_state)
-        if WINDOWS:
-            surface.connect("layout", self._on_layout)
+        surface.connect("layout", self._on_layout)
         on_state()
 
     # --- covered, by the KWin script's word ----------------------------------
