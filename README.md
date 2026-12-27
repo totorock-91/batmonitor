@@ -5,7 +5,8 @@ la Konsole où tourne Claude Code (ou ouverte depuis le menu) : toutes les
 sessions de la machine, les deux pourcentages publiés (session de cinq
 heures, semaine), ce qui a été dépensé, et la machine (cpu, gpu, ram,
 disques, réseau). Un seul `./install.sh`, aucune dépendance à un autre
-projet, aucun sous-processus pour dessiner.
+projet, aucun sous-processus pour dessiner. Et pour Windows 10 et 11, un
+programme portable (« Sous Windows »).
 
 ![La boîte ancrée sous la Konsole où tourne Claude Code](docs/ancree-sous-konsole.png)
 
@@ -50,6 +51,31 @@ batmonitor --version
   `cd batmonitor-<version> && ./install.sh`.
 - **Pour essayer sans toucher à une installation** :
   `HOME=/tmp/fake XDG_DATA_HOME=/tmp/fake/.local/share ./install.sh --no-hook --no-apply`.
+
+### Sous Windows
+
+Dézipper `batmonitor-<version>-windows.zip`, pris dans la dernière
+[release](https://github.com/totorock-91/batmonitor/releases), où l'on veut, puis
+lancer `batmonitor.exe`. Rien à installer, aucun droit administrateur. Il n'est
+pas signé : au premier lancement, SmartScreen peut demander de confirmer
+(« Informations complémentaires », puis « Exécuter quand même »).
+
+- **Tout ce qu'il écrit est dans son dossier `data\`** : l'état et le journal, et
+  `box.conf` s'il y en a un, dans `data\batmonitor\`. Si ce dossier est protégé,
+  c'est `%LOCALAPPDATA%\batmonitor`. Pour désinstaller, supprimer le dossier.
+- Mêmes vues, mêmes touches, mêmes réglages que sous Linux. `disks_filter` y prend
+  des lettres (`C: D:`, `exclude=E:`).
+- **Ce qui n'y est pas** : l'ancrage sous le terminal, l'ouverture avec chaque
+  session et sa coche. La fenêtre s'ouvre à la main ; relancée, elle revient au
+  premier plan.
+- **Pas de température du cpu** : Windows la réserve aux pilotes installés en
+  administrateur. La carte graphique, elle, y est lue par une voie commune à
+  toutes les marques (essayée sur une AMD).
+- **Session et Week** demandent le fichier `.credentials.json` de Claude Code en
+  ligne de commande. L'application de bureau n'en écrit pas : c'est alors `Bloc~`.
+  Sinon, la status line les donne sans une requête. Elle n'est pas posée toute
+  seule ; dans `%USERPROFILE%\.claude\settings.json` :
+  `"statusLine": {"type": "command", "command": "C:/…/batmonitor-statusline.exe"}`.
 
 ### Ce qu'`install.sh` pose, et rien d'autre
 
@@ -211,11 +237,13 @@ Limites qui restent ailleurs :
 | `src/lib/frame.py` | les lectures machine (cpu, gpu, ram, disques, réseau, uptime, rtk) et la boîte claude ; extrait le 2026-09-21 du fond d'écran animé dont vient le dessin |
 | `src/lib/render.py` | le dessin : méters, dégradés, braille, bordures, markup Pango ; même origine |
 | `src/lib/claude_usage.py` | transcripts, sessions, agents, shells, prix, endpoint `/usage` ; même origine |
+| `src/lib/win.py` | les lectures de Windows (cpu, carte graphique, ram, disques, réseau, processus), la notification, la fenêtre ; importé là-bas seulement (2.10.0) |
+| `src/windows/` | le programme Windows : `launch.py` (journal, instance unique), `portable.py` (`data\`), `statusline.py`, `batmonitor.spec` et `build.sh` (PyInstaller, sous MSYS2) |
 | `src/kwin/` | le script KWin (`contents/code/main.js` ; `metadata.json` avec `"KPackageStructure": "KWin/Script"`) : ancrage, prêt de lignes, glisser, `SetCovered` |
 | `src/desktop/` | l'entrée de menu (`@BIN@` remplacé par `install.sh`) |
 | `src/icons/` | `source.png` → `make_icons.py` (Pillow, jamais lancé par `install.sh`) → `bat.png` + `hicolor/` |
-| `tests/` | `check.sh` (lance tout), `install_test.sh`, `kwin_harness.py`, `window_harness.py` |
-| `.github/workflows/check.yml` | la CI : `tests/check.sh` à chaque PR et à chaque push sur `main` |
+| `tests/` | `check.sh` (lance tout), `install_test.sh`, `kwin_harness.py`, `window_harness.py` ; `check_windows.sh`, `windows_harness.py`, `hidden.py` |
+| `.github/workflows/check.yml` | la CI : `tests/check.sh` et `tests/check_windows.sh` à chaque PR et à chaque push sur `main` |
 
 **Indépendance, depuis le 2026-09-21.**
 
@@ -534,6 +562,36 @@ relaie `SUSPENDED` qu'à la minimisation.
 - Ce qui ne compare que des durées dans un même processus utilise
   `time.monotonic()`, et n'est pas concerné.
 
+### Windows (2.10.0)
+
+- **Un seul code, deux jeux de lectures.** `frame.py` et `claude_usage.py`
+  remplacent, sous Windows, leurs fonctions qui lisent `/proc` et `/sys` par
+  celles de `win.py`, sous les mêmes noms et dans les mêmes formes. Une lecture
+  ajoutée d'un côté est à ajouter de l'autre.
+- **Tout `open()` d'un fichier de Claude Code dit `encoding="utf-8"` et
+  `opener=_SHARED`.** Sans le premier, « Été » se lit « Ã‰tÃ© », et certaines
+  lettres font échouer la lecture. Sans le second, nos lectures font échouer les
+  écritures de Claude Code, qui remplace ses fichiers.
+- **`_replace`, pas `os.replace`** : Windows refuse de remplacer un fichier que
+  quelqu'un lit. Un quota perdu ainsi est une requête pour rien.
+- **GTK y oublie `set_default_size` une fois la fenêtre ouverte** : le zoom ne
+  l'agrandissait pas. Toute taille passe par `_ask_size`.
+- **La barre de titre y est dans la fenêtre** : sa hauteur (`_bar`) se retire de la
+  place du dessin, sans quoi le bas du cadre est coupé. De même sous Linux là où le
+  bureau la laisse à la fenêtre, comme GNOME : la CI l'a montré sur Ubuntu 26.04.
+- **GTK y arrondit l'échelle de l'écran à l'entier** : à 150 %, il dessine à 100 %.
+  `UNIT` rattrape le reste.
+- **Aucune police de Windows n'a le braille** : le programme porte Adwaita Mono
+  (`fonts/`, licence OFL). Les sources lancées sans elle dessinent en blocs.
+- Le dessin y est logiciel (cairo) : GTK n'y a pas pris la carte graphique sur la
+  machine d'essai. Mesuré là : 5 à 6 % d'un cœur, 0 % réduite.
+- Les compteurs de performance se demandent par leur nom anglais
+  (`PdhAddEnglishCounterW`) : ceux que Windows montre sont traduits.
+- L'outil PowerShell de Claude Code se reconnaît à `__claudeCodeScript` dans sa
+  ligne de commande ; son texte est hors de portée, la ligne porte donc le
+  programme qui tourne, ou `powershell`. L'outil Bash de Git et rtk n'y ont pas été
+  essayés.
+
 ## Le quota : Session et Week
 
 ### L'endpoint limite le débit, et un refus coûte cher
@@ -731,7 +789,9 @@ nouvelle vue.
   - `_blocks_for` a sa clé sur `_BUCKETS_GEN` ;
   - le GPU est découvert une fois (refait sur échec, ou toutes les 60 s) ;
   - un JSON n'est reparsé que si son inode, son mtime ou sa taille change
-    (`_json_by_stat`) ;
+    (`_json_by_stat`), et que ce mtime a plus d'un dixième de seconde
+    (`_settled`, 2.10.0) : deux écritures dans un même battement d'horloge
+    laissent le même. Tout cache tenu derrière un mtime suit cette règle ;
   - `box.conf` coûte un `stat` par frame ;
   - l'en-tête Claude est construit une fois par frame ;
   - `render.styled` écrit du Pango directement ;
@@ -1239,7 +1299,8 @@ facultative »).
 ## Vérifier une modification
 
 ```sh
-tests/check.sh                       # syntaxe, métadonnées KWin, installation (52), banc KWin (98), banc fenêtre (381), shellcheck
+tests/check.sh                       # syntaxe, métadonnées KWin, installation (52), banc KWin (98), banc fenêtre (386), shellcheck
+bash tests/check_windows.sh          # sous Windows : banc fenêtre (352), compilation, banc Windows et programme (64)
 BENCH_OUT=<fichier> tests/check.sh   # garde les lignes du banc de fenêtre, chaque ok avec ce qu'il a lu
 ./install.sh                         # idempotent, vérifie KWin
 ```
@@ -1262,6 +1323,15 @@ BENCH_OUT=<fichier> tests/check.sh   # garde les lignes du banc de fenêtre, cha
 Ubuntu 24.04 et 26.04, à chaque PR et à chaque push sur `main`. Tout y est
 installé : un `skip` y est un échec. Elle ne remplace pas le bureau de
 référence : ni GPU, ni Konsole, ni vrai Claude Code.
+
+**Sous Windows, `check_windows.sh`** se lance dans le terminal UCRT64 de
+[MSYS2](https://www.msys2.org), avec les paquets que nomme `src/windows/build.sh`.
+
+- Les fenêtres s'ouvrent sur un bureau à elles, que personne ne voit
+  (`hidden.py`, `CreateDesktopW`).
+- `window_harness.py` y joue tout sauf ce qui demande `/proc`, bash ou D-Bus.
+  `windows_harness.py` joue le reste, puis le programme compilé, copié dans un
+  dossier avec une espace et un accent, avec un `PATH` réduit à Windows.
 
 **Le banc KWin (`kwin_harness.py`) demande PySide6.**
 
@@ -1349,7 +1419,7 @@ raison doit apparaître **une fois** dans `window.log`.
 **Le journal** est le seul endroit où une fenêtre qui démarre mal laisse une
 trace.
 
-- Il dit `started (2.9.9)` à l'ouverture.
+- Il dit `started (2.10.0)` à l'ouverture.
 - `stopped (0): window closed` pour le bouton, alt-F4 ou la barre des tâches
   (tout `close-request`).
 - `stopped (0): SIGTERM` pour `kill`, `install.sh` ou `uninstall.sh`.
@@ -1374,6 +1444,10 @@ trace.
   - aucun `.pyc` ;
   - `tests/check.sh` lancé depuis la copie.
 
+**Pour Windows**, `bash src/windows/build.sh` (MSYS2, UCRT64) produit
+`dist/batmonitor-<version>-windows.zip` + `.sha256`, avec les licences de ce qu'il
+embarque. La CI le compile aussi et le garde en artefact.
+
 ## Versions
 
 Une version qui se livre monte `VERSION` (dans `src/bin/batmonitor` ; lu par
@@ -1386,7 +1460,8 @@ coup.
 
 | version | date | ce qui a changé |
 |---|---|---|
-| **2.9.9** | 2026-12-26 | Revue technique. Une erreur d'API ne met plus `<synthetic>` à la place du modèle. Une session au repos ne ramène plus Session et Week à ses vieux chiffres (status line de batmonitor). Une commande d'un seul mot (`make`) a sa ligne de shell. Un état impossible à écrire reste en mémoire au lieu de tout faire relire à chaque frame. `install.sh` va au bout quand `settings.json` est illisible, et rouvre la fenêtre. Première CI, sur Ubuntu 24.04 et 26.04, qui a trouvé deux défauts de plus, sur Ubuntu : sans police qui ait le braille, les graphes sont en blocs au lieu de déborder, et le dessin ne dépasse plus la fenêtre avec GTK 4.14. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 45 → 52, fenêtre 361 → 381). |
+| **2.10.0** | 2026-12-26 | Version Windows portable (Windows 10 et 11, `batmonitor.exe`) : mêmes vues, mêmes réglages, une fenêtre libre. Banc de fenêtre joué sous Windows aussi, banc propre à Windows, CI Windows. Sous Linux, là où le bureau ne dessine pas la barre de titre (GNOME), le bas du cadre n'est plus coupé. Un fichier écrit deux fois dans un même battement d'horloge est relu (fenêtre 381 → 386). |
+| 2.9.9 | 2026-12-26 | Revue technique. Une erreur d'API ne met plus `<synthetic>` à la place du modèle. Une session au repos ne ramène plus Session et Week à ses vieux chiffres (status line de batmonitor). Une commande d'un seul mot (`make`) a sa ligne de shell. Un état impossible à écrire reste en mémoire au lieu de tout faire relire à chaque frame. `install.sh` va au bout quand `settings.json` est illisible, et rouvre la fenêtre. Première CI, sur Ubuntu 24.04 et 26.04, qui a trouvé deux défauts de plus, sur Ubuntu : sans police qui ait le braille, les graphes sont en blocs au lieu de déborder, et le dessin ne dépasse plus la fenêtre avec GTK 4.14. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 45 → 52, fenêtre 361 → 381). |
 | 2.9.8 | 2026-12-25 | Revue totale, avec le vrai Claude Code joué hors ligne. Une réponse copiée dans un autre transcript (conversation bifurquée) n'est plus comptée deux fois : Burn, coût et graphe étaient trop hauts (`STATE_VERSION` 13). La barre d'une session redit le pourcentage de Claude Code, rapporté depuis 2.1.336 à la fenêtre d'auto-compactage. Un agent réveillé a sa ligne aussitôt ; un agent arrêté par Claude ne reste plus `busy` dix minutes. Les shells à sous-shell sont nommés. La molette zoome d'un cran par cran. Disques aux noms inhabituels, prix des identifiants datés d'Opus 4 et Sonnet 4. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 43 → 45, fenêtre 335 → 361). |
 | 2.9.7 | 2026-12-24 | Le zoom part de ce qui est dessiné. Dans une fenêtre rétrécie à la main, `Ctrl -` agrandissait le texte et `Ctrl +` défaisait le redimensionnement ; sous une Konsole, il fallait défaire un par un les crans que la largeur avait refusés (331 → 335). |
 | 2.9.6 | 2026-12-23 | Revue totale, et premier dépôt git. Opus 5.6 et Sonnet 5.6 dans les prix (`STATE_VERSION` 12). Une horloge qui recule ne fige plus la fenêtre. Le jeton ne suit plus une redirection. Un `sessionId` d'une autre forme n'est plus recompté à chaque frame. Vérifié avec Claude Code 2.1.357 (313 → 331). |

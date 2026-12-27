@@ -410,7 +410,7 @@ def _remember(keys, now):
         os.makedirs(os.path.dirname(NOTICES_PATH), exist_ok=True)
         with open(tmp, "w") as fh:
             json.dump({"sent": sorted(sent)}, fh)
-        os.replace(tmp, NOTICES_PATH)
+        claude_usage._replace(tmp, NOTICES_PATH)
     except OSError:
         pass
 

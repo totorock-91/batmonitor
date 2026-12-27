@@ -163,7 +163,9 @@ def line(doc):
 
 def main():
     try:
-        doc = json.load(sys.stdin)
+        # The bytes, which json reads as the UTF-8 they are: sys.stdin would
+        # take them for the code page of the machine on Windows.
+        doc = json.load(sys.stdin.buffer)
     except ValueError:
         return
     if not isinstance(doc, dict):

@@ -15,6 +15,7 @@ that no frame finds a figure due and spends a request on `/usage`.
     python3 tests/window_harness.py
 """
 import json
+import locale
 import time
 import os
 import shutil
@@ -23,6 +24,11 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+# On Windows too since 2.10.0, less what reads /proc, starts a bash or calls the
+# session bus: what stands in for those there is windows_harness.py's to check.
+LINUX = os.name != "nt"
+if not LINUX:
+    sys.stdout.reconfigure(encoding="utf-8")
 
 STATE = tempfile.mkdtemp(prefix="batmonitor-state-")
 CONFIG = tempfile.mkdtemp(prefix="batmonitor-config-")
@@ -49,10 +55,20 @@ import render                                    # noqa: E402
 # Kept for lock_checks, which calls it with the spawn itself made to fail.
 REAL_REFRESH = claude_usage.refresh_quota_async
 claude_usage.refresh_quota_async = lambda *a, **k: None
+if not LINUX:
+    # The checks below put their own spawn in place of posix_spawnp, and hand
+    # back pids of nobody's, which Linux finds finished.
+    os.posix_spawnp = None
+    claude_usage._spawn_refresher = lambda: os.posix_spawnp()
+    claude_usage._finished = lambda _pid: True
 
 import gi                                        # noqa: E402
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango  # noqa: E402
+
+# GTK has just taken the language of whoever runs this, and with it their clock:
+# "1:15:30 PM" in English. The checks read one of twenty-four hours.
+locale.setlocale(locale.LC_TIME, "C")
 
 CONF = os.path.join(CONFIG, "batmonitor", "box.conf")
 
@@ -81,7 +97,7 @@ def load_app():
     exec'd rather than imported because the file is a script and would put a
     window on screen on the import line.
     """
-    source = open(os.path.join(ROOT, "src", "bin", "batmonitor")).read()
+    source = open(os.path.join(ROOT, "src", "bin", "batmonitor"), encoding="utf-8").read()
     assert source.rstrip().endswith("main()"), "the app no longer ends in main()"
     source = source.rstrip()[: -len("main()")]
     namespace = {"__name__": "batmonitor_under_test", "__file__":
@@ -380,6 +396,7 @@ def context_size_checks():
         claude_usage._LATEST_SIZE = None
         check("no file, no size", claude_usage._latest_window_size(), 0)
         put("a", 200000, 60)
+        os.utime(ctx, (now - 60, now - 60))      # and nothing written since
         check("the one file's size", claude_usage._latest_window_size(), 200000)
         # Rewritten in place, which moves the file and not the directory:
         # nothing this project writes does that, and the answer in hand
@@ -393,6 +410,13 @@ def context_size_checks():
         check("held while the directory stands", claude_usage._latest_window_size(), 200000)
         put("b", 1000000, 0)
         check("a newer file, the newer size", claude_usage._latest_window_size(), 1000000)
+        # A second write before the clock has ticked: the directory's mtime is
+        # the one it had, which is what Windows gave on the CI (2.10.0).
+        moved = os.stat(ctx).st_mtime_ns
+        put("b", 1200000, -1)
+        os.utime(ctx, ns=(moved, moved))
+        check("two writes in one tick of the clock, the second seen too",
+              claude_usage._latest_window_size(), 1200000)
         os.remove(os.path.join(ctx, "b.json"))
         check("and back when it goes", claude_usage._latest_window_size(), 500000)
         # As Claude Code 2.1.358 gives them on a model of a million tokens: its
@@ -416,6 +440,39 @@ def context_size_checks():
         claude_usage.CONTEXT_DIR = saved
         claude_usage._LATEST_SIZE = None
         shutil.rmtree(ctx, ignore_errors=True)
+
+
+def same_tick_checks():
+    """A file written twice in one tick of the file system's clock: the same
+    mtime and the same size, in place, and still the second is what is read
+    (2.10.0). One long settled is not read again."""
+    note("-- two writes in one tick: the second is read --")
+    path = os.path.join(STATE, "tick.json")
+
+    def write(text, mtime):
+        with open(path, "w") as fh:
+            fh.write(text)
+        os.utime(path, ns=(mtime, mtime))
+
+    fresh, old = time.time_ns(), time.time_ns() - 10 ** 11
+    for what, mtime, want in (("just written", fresh, ["busy", "idle"]),
+                              ("settled, the answer held", old, ["busy", "busy"])):
+        claude_usage._JSON_CACHE.clear()
+        read = []
+        for word in ("busy", "idle"):
+            write(json.dumps({"status": word}), mtime)
+            read.append(claude_usage._json_by_stat(path)["status"])
+        check("a session's file, " + what, read, want)
+    os.remove(path)
+    read = []
+    for value in (4, 0):
+        write_conf("opacity = %d\n" % value)
+        os.utime(CONF, ns=(fresh, fresh))
+        frame.reset_frame_caches()
+        read.append(frame.btop_option("opacity"))
+    check("box.conf saved twice", read, ["4", "0"])
+    os.remove(CONF)
+    frame.reset_frame_caches()
 
 
 def markup_checks():
@@ -535,28 +592,9 @@ def rtk_checks():
         shutil.rmtree(where, ignore_errors=True)
 
 
-def shell_label_checks():
-    """A shell row is named by the program its shell is running, and by its
-    command's text without the set-up when it runs none (2.8.1): until then
-    "cd <project> &&" opened nearly every one. And a session's name is cut
-    with an ellipsis, as the rows under it are."""
+def running_shell_checks():
+    """The rows of shells really running, found as the window finds them."""
     import subprocess
-    note("-- shell rows: named by what is running --")
-    label = claude_usage._program_label
-    check("a script by its name", label(["bash", "tests/lancer.sh"]), "lancer.sh")
-    check("python's flags passed over", label(["python3", "-I", "a/b.py", "-q"]), "b.py -q")
-    check("a module by its name", label(["python3.12", "-m", "pytest", "-x"]), "pytest -x")
-    check("code on stdin says so", label(["python3", "-"]), "python3 -")
-    check("a program by its name", label(["/usr/bin/make", "-j8"]), "make -j8")
-    text = claude_usage._script_label
-    check("cd and an assignment left off",
-          text('cd "/var/a b" && S=/tmp/x; npm test'), "npm test")
-    check("an absolute path to its name",
-          text("cd /x && /home/linuxbrew/.linuxbrew/bin/rtk git status"), "rtk git status")
-    check("nothing but set-up stays as written", text("cd /only"), "cd /only")
-    check("a line continuation is no character",
-          claude_usage._shell_command(["bash", "-c", "eval 'S=\\\n/x && ls'"]),
-          "S=/x && ls")
     age, claude_usage.SHELL_MIN_AGE = claude_usage.SHELL_MIN_AGE, 0.0
     build = os.path.join(STATE, "build.sh")
     with open(build, "w") as fh:
@@ -614,6 +652,31 @@ def shell_label_checks():
         other.kill()
         other.wait()
     claude_usage.SHELL_MIN_AGE = age
+
+
+def shell_label_checks():
+    """A shell row is named by the program its shell is running, and by its
+    command's text without the set-up when it runs none (2.8.1): until then
+    "cd <project> &&" opened nearly every one. And a session's name is cut
+    with an ellipsis, as the rows under it are."""
+    note("-- shell rows: named by what is running --")
+    label = claude_usage._program_label
+    check("a script by its name", label(["bash", "tests/lancer.sh"]), "lancer.sh")
+    check("python's flags passed over", label(["python3", "-I", "a/b.py", "-q"]), "b.py -q")
+    check("a module by its name", label(["python3.12", "-m", "pytest", "-x"]), "pytest -x")
+    check("code on stdin says so", label(["python3", "-"]), "python3 -")
+    check("a program by its name", label(["/usr/bin/make", "-j8"]), "make -j8")
+    text = claude_usage._script_label
+    check("cd and an assignment left off",
+          text('cd "/var/a b" && S=/tmp/x; npm test'), "npm test")
+    check("an absolute path to its name",
+          text("cd /x && /home/linuxbrew/.linuxbrew/bin/rtk git status"), "rtk git status")
+    check("nothing but set-up stays as written", text("cd /only"), "cd /only")
+    check("a line continuation is no character",
+          claude_usage._shell_command(["bash", "-c", "eval 'S=\\\n/x && ls'"]),
+          "S=/x && ls")
+    if LINUX:
+        running_shell_checks()
     check("code given to a shell, and what is not",
           [claude_usage._inline_code(argv) for argv in (
               ["bash", "-c", "ls"], ["/bin/sh", "-ec", "ls"], ["bash", "-eo", "pipefail", "-c", "ls"],
@@ -692,8 +755,16 @@ def toggle_checks():
         frame.read_cpu_info, frame.read_gpu_info = readings
         box._READINGS.clear()
 
+    if LINUX:
+        hook_checks()
+
+
+def hook_checks():
+    """What batmonitor-open, the SessionStart hook, makes of the tick and of
+    what Claude Code tells it."""
     note("-- the open-with-claude tick: what the hook makes of it --")
-    source = open(os.path.join(ROOT, "src", "bin", "batmonitor-open")).read().rstrip()
+    source = open(os.path.join(ROOT, "src", "bin", "batmonitor-open"),
+                  encoding="utf-8").read().rstrip()
     assert source.endswith("main()"), "batmonitor-open no longer ends in main()"
     opener = {"__name__": "batmonitor_open_under_test",
               "__file__": os.path.join(ROOT, "src", "bin", "batmonitor-open")}
@@ -1523,6 +1594,11 @@ def redirect_checks():
 def main():
     app_ns = load_app()
     Window = app_ns["Window"]
+    # The font the Windows program carries, which its sources are without:
+    # build.sh leaves it in build/fonts, and BATMONITOR_FONTS says where else.
+    fonts = os.environ.get("BATMONITOR_FONTS") or os.path.join(ROOT, "build", "fonts")
+    if os.path.isdir(fonts):
+        app_ns["FONTS"] = fonts
     # Kept here, never sent. The bench starts from an empty state - no
     # notices.json - with the real quota copied in, so at 90% or more its
     # window announced the session again on the desktop at every run of
@@ -1547,13 +1623,15 @@ def main():
     synthetic_checks()
     unsaved_checks()
     context_size_checks()
+    same_tick_checks()
     markup_checks()
     rtk_checks()
     shell_label_checks()
     toggle_checks()
     price_checks()
     disk_checks()
-    mount_checks()
+    if LINUX:
+        mount_checks()
     burn_checks()
     shape_checks()
     lock_checks()
@@ -1585,6 +1663,12 @@ def main():
         # app never quits: the bench hung for ten minutes in an ubuntu:24.04
         # container on 2026-09-28. Caught here, it is a FAIL and an exit.
         state["mapped"] = True
+        # Up, and at the size it opens at: a slow machine takes more than once.
+        w = state["w"]
+        state["opening"] = state.get("opening", 0) + 1
+        if ((w.get_width(), w.get_height()) != w._size_for(w.zoom or DEFAULT_CELL)
+                and state["opening"] < 10):
+            return True
         try:
             return checks()
         except Exception:
@@ -1597,6 +1681,10 @@ def main():
 
     def checks():
         w = state["w"]
+        if not LINUX:
+            check("no tick on Windows, where no hook opens the window",
+                  box.OPEN_WITH_CLAUDE, None)
+            box.OPEN_WITH_CLAUDE = w.open_with_claude    # the rest is the same code
         # One frame drawn now that the window is mapped, as the tick would:
         # the tick stops while the compositor calls the window suspended, and
         # a locked screen is exactly that - on 2026-09-30 the bench, run
@@ -1605,6 +1693,8 @@ def main():
         # The least grid: what the window is sized from. The one drawn fills
         # the window, and is at least this.
         cols, rows = w.min_cols, w.min_rows
+        # What the window keeps for a title bar inside it, on Windows alone.
+        bar = w._bar
         opened_in = w.view
 
         note("-- the open-with-claude tick, on the window --")
@@ -1647,7 +1737,7 @@ def main():
             check("saved for the hook",
                   json.load(open(ZOOM_PATH)).get("open_with_claude"), False)
             check("drawn unticked at once",
-                  (box.TICK_MARKS[1] + "\u00a0open") in lab.get_layout().get_text(), True)
+                  (box.TICK_MARKS[1] + " open").replace(" ", "\u00a0") in lab.get_layout().get_text(), True)
             w._on_press(gesture, 1, *lab.toggle_rect()[:2])
             check("and on again", (w.open_with_claude,
                                    json.load(open(ZOOM_PATH)).get("open_with_claude")),
@@ -1666,7 +1756,7 @@ def main():
         check("the grid drawn is at least the least one",
               w.cols >= cols and w.rows >= rows, True)
         want = (int(round(cols * w.ratio * DEFAULT_CELL)) + 2 * PAD,
-                int(round(rows * DEFAULT_CELL)) + 2 * PAD)
+                int(round(rows * DEFAULT_CELL)) + 2 * PAD + bar)
         check("opening size is the box at DEFAULT_CELL", w._size_for(DEFAULT_CELL), want)
         check("no zoom in force", w.zoom, None)
         check("cell within a point of the default",
@@ -1677,7 +1767,7 @@ def main():
               w.get_size_request().width,
               int(cols * w.ratio * MIN_CELL) + 2 * PAD)
         check("minimum height holds MIN_CELL",
-              w.get_size_request().height, int(rows * MIN_CELL) + 2 * PAD)
+              w.get_size_request().height, int(rows * MIN_CELL) + 2 * PAD + bar)
 
         note("-- and it never clips, anywhere the window can actually go --")
         # The invariant, not a number: at any shape from the minimum size
@@ -1703,14 +1793,14 @@ def main():
             box.build(0, view)
             w.min_cols, w.min_rows = box.LAST_NATURAL
             for width, height in ((w.min_cols * w.ratio * MIN_CELL + 2 * PAD + 1,
-                                   w.min_rows * MIN_CELL + 2 * PAD + 1),
+                                   w.min_rows * MIN_CELL + 2 * PAD + bar + 1),
                                   (low_w, 1400), (2000, low_h),
                                   (300 + low_w, 120 + low_h), (2000, 200),
                                   (1382, 202), (400, 1400), (2560, 1440),
                                   (5000, 5000)):
                 cell, want_c, want_r = w._plan((width, height))
                 _, got_c, got_r = box.build(want_c, view, want_r)
-                room_w, room_h = width - 2 * PAD, height - 2 * PAD
+                room_w, room_h = width - 2 * PAD, height - 2 * PAD - bar
                 drawn_w, drawn_h = got_c * w.ratio * cell, got_r * cell
                 shape = (view, int(width), int(height))
                 if (got_c, got_r) != (want_c, want_r):
@@ -2246,7 +2336,7 @@ def main():
         # bus name; its answer is read in resized(), half a second on.
         state["dbus"] = None
         try:
-            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None) if LINUX else None
         except GLib.Error:
             bus = None
         state["bus"] = bus is not None
@@ -2266,12 +2356,18 @@ def main():
         w.min_rows = rows + 1
         w._hold_shape()
         check("minimum height followed",
-              w.get_size_request().height, int((rows + 1) * MIN_CELL) + 2 * PAD)
+              w.get_size_request().height, int((rows + 1) * MIN_CELL) + 2 * PAD + bar)
 
         # The shape the window has anchored under this konsole, for real:
         # what Pango lays out, not what the arithmetic says it will.
         w._switch_view()                         # graph -> boxes
-        w.set_default_size(1382, 202)
+        # As high as the sessions open here make it at least: a row each, and at
+        # 150% on Windows a few of them ask for more than 202. No wider than the
+        # screen: GitHub's Windows has one of 1024.
+        area = w._monitor_area()
+        state["asked"] = (min(1382, area.width if area else 1382),
+                          max(202, w.get_size_request().height))
+        w._ask_size(*state["asked"])
         GLib.timeout_add(500, resized)
         return False
 
@@ -2281,7 +2377,7 @@ def main():
             # The size asked for, given time to come: a machine without a GPU
             # draws in software, and half a second was not enough (2.9.9).
             state["waited"] = state.get("waited", 0) + 1
-            if (w.get_width(), w.get_height()) != (1382, 202) and state["waited"] < 10:
+            if (w.get_width(), w.get_height()) != state["asked"] and state["waited"] < 10:
                 return True
             note("-- SetCovered over D-Bus, as the KWin script sends it --")
             if not state.get("bus"):
@@ -2291,12 +2387,21 @@ def main():
                 check("and the window covered", w._covered, True)
                 w._set_covered(False)
             w.refresh()
+            # What is on the screen, whatever the arithmetic took for it, and at
+            # whatever size the screen allowed: a title bar inside the window
+            # cut the bottom border off, every check below passing (2.10.0).
+            shown = w.get_child().get_height()
+            tall = w.label.get_layout().get_pixel_size()[1]
+            planned = w.get_height() - w._bar
+            check("the whole drawing is in what the window shows (%d in %d, title bar %d)"
+                  % (tall, shown, w._bar), abs(shown - planned) <= 1 and tall <= shown, True)
             note("-- anchored width: the grid fills it, Pango agrees --")
-            if (w.get_width(), w.get_height()) != (1382, 202):
+            if (w.get_width(), w.get_height()) != state["asked"]:
                 note("skip  the compositor kept %dx%d" % (w.get_width(), w.get_height()))
             else:
                 check("wider than the least grid", w.cols > w.min_cols, True)
-                room_w, room_h = w.get_width() - 2 * PAD, w.get_height() - 2 * PAD
+                room_w = w.get_width() - 2 * PAD
+                room_h = w.get_height() - 2 * PAD - w._bar
                 lw, lh = w.label.get_layout().get_pixel_size()
                 check("laid out no wider than the room (%d in %d, %d columns, cell %.2f)"
                       % (lw, room_w, w.cols, w.cell), lw <= room_w + 1, True)

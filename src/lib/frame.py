@@ -423,7 +423,11 @@ def rtk_db_path():
     env = os.environ.get("RTK_DB_PATH")
     if env:
         return os.path.expanduser(env)
-    config = os.path.join(CONFIG_HOME, "rtk", "config.toml")
+    config_home, data_home = CONFIG_HOME, xdg_dir("XDG_DATA_HOME", ".local/share")
+    if os.name == "nt":              # where a Windows program keeps the two
+        config_home = os.environ.get("APPDATA") or config_home
+        data_home = os.environ.get("LOCALAPPDATA") or data_home
+    config = os.path.join(config_home, "rtk", "config.toml")
     key = _stat_key(config)
     if key != _RTK_CONFIG[0]:
         found = None
@@ -437,7 +441,7 @@ def rtk_db_path():
         _RTK_CONFIG = (key, found if isinstance(found, str) and found else None)
     if _RTK_CONFIG[1]:
         return os.path.expanduser(_RTK_CONFIG[1])
-    return os.path.join(xdg_dir("XDG_DATA_HOME", ".local/share"), "rtk", "history.db")
+    return os.path.join(data_home, "rtk", "history.db")
 
 
 def read_rtk_gain():
@@ -458,7 +462,9 @@ def read_rtk_gain():
     gain = None
     if key[1] is not None:
         import sqlite3
-        uri = "file:%s?mode=ro" % (path.replace("%", "%25").replace("?", "%3f")
+        # "C:/…" takes a slash in front in a URI; an absolute path has its own.
+        root = "/" + path.replace("\\", "/") if os.name == "nt" else path
+        uri = "file:%s?mode=ro" % (root.replace("%", "%25").replace("?", "%3f")
                                    .replace("#", "%23"))
         db = sqlite3.connect(uri, uri=True, timeout=0.1)
         try:
@@ -467,7 +473,8 @@ def read_rtk_gain():
             db.close()
         if count:
             gain = (int(saved), int(through))
-    _RTK_GAIN = (key, gain)
+    settled = all(k is None or claude_usage._settled(k[1]) for k in key[1:])
+    _RTK_GAIN = (key if settled else None, gain)
     return gain
 
 
@@ -653,9 +660,11 @@ def btop_config():
             _CONFIG = _CONFIG_FILE[1]
             return _CONFIG
         _CONFIG = {}
-        _CONFIG_FILE = (key, _CONFIG)
+        _CONFIG_FILE = ((key, _CONFIG) if key is None or claude_usage._settled(key[1])
+                        else None)
         try:
-            with open(BTOP_CONFIG) as f:
+            # utf-8-sig: Notepad may put a mark in front of the first name.
+            with open(BTOP_CONFIG, encoding="utf-8-sig", errors="replace") as f:
                 text = f.read()
         except OSError:
             text = ""
@@ -1429,12 +1438,16 @@ def render_extra_box(usage, width, height, clock=None, specs=None, header=None,
 SHOW_HOST = True
 
 
+def host_name():
+    return os.uname().nodename
+
+
 def host_note():
     """`user@host`, or None where it would say nothing."""
     if not SHOW_HOST:
         return None
     try:
-        host = os.uname().nodename
+        host = host_name()
     except OSError:
         host = ""
     user = user_name()
@@ -1482,7 +1495,7 @@ def clock_text(uptime=None):
     if "/user" in text:
         text = text.replace("/user", user_name())
     if "/host" in text:
-        text = text.replace("/host", os.uname().nodename)
+        text = text.replace("/host", host_name())
     if "/uptime" in text:
         text = text.replace("/uptime",
                             format_uptime(uptime) if uptime is not None else "")
@@ -1652,6 +1665,24 @@ def _window_at(window, threshold):
 
 def _window_near_full(window):
     return _window_at(window, CREDITS_AT)
+
+
+if os.name == "nt":
+    # Windows' own readings under the names box.py asks for: see win.py. In the
+    # same shapes, so everything drawn from them is what Linux draws.
+    import win
+
+    def read_gpu_info():                                                # noqa: F811
+        return win.gpu_info() if SHOW_GPU else None
+
+    def disk_mounts(value=None):                                        # noqa: F811
+        return win.disk_mounts(btop_option("disks_filter", DISKS_FILTER_DEFAULT)
+                               if value is None else value)
+
+    read_cpu_jiffies, read_cpu_info = win.cpu_jiffies, win.cpu_info
+    read_meminfo, read_uptime, disk_row = win.meminfo, win.uptime, win.disk_row
+    read_net, read_link_speed = win.net, win.link_speed
+    host_name, user_name = win.host_name, win.user_name
 
 
 def reset_frame_caches():

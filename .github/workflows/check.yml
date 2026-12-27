@@ -47,3 +47,32 @@ jobs:
       - name: The window bench, line by line
         if: failure()
         run: cat "$RUNNER_TEMP/bench.txt"
+
+  # The Windows program, built and opened: tests/check_windows.sh.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-gobject mingw-w64-ucrt-x86_64-pyinstaller
+            mingw-w64-ucrt-x86_64-python-pillow mingw-w64-ucrt-x86_64-ttf-adwaita-mono-nerd
+      - name: tests/check_windows.sh
+        run: BENCH_OUT=bench.txt bash tests/check_windows.sh
+      - name: The benches, line by line
+        if: failure()
+        run: cat bench.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: batmonitor-windows
+          path: dist/
+          if-no-files-found: error
