@@ -442,6 +442,39 @@ def context_size_checks():
         shutil.rmtree(ctx, ignore_errors=True)
 
 
+def same_tick_checks():
+    """A file written twice in one tick of the file system's clock: the same
+    mtime and the same size, in place, and still the second is what is read
+    (2.10.0). One long settled is not read again."""
+    note("-- two writes in one tick: the second is read --")
+    path = os.path.join(STATE, "tick.json")
+
+    def write(text, mtime):
+        with open(path, "w") as fh:
+            fh.write(text)
+        os.utime(path, ns=(mtime, mtime))
+
+    fresh, old = time.time_ns(), time.time_ns() - 10 ** 11
+    for what, mtime, want in (("just written", fresh, ["busy", "idle"]),
+                              ("settled, the answer held", old, ["busy", "busy"])):
+        claude_usage._JSON_CACHE.clear()
+        read = []
+        for word in ("busy", "idle"):
+            write(json.dumps({"status": word}), mtime)
+            read.append(claude_usage._json_by_stat(path)["status"])
+        check("a session's file, " + what, read, want)
+    os.remove(path)
+    read = []
+    for value in (4, 0):
+        write_conf("opacity = %d\n" % value)
+        os.utime(CONF, ns=(fresh, fresh))
+        frame.reset_frame_caches()
+        read.append(frame.btop_option("opacity"))
+    check("box.conf saved twice", read, ["4", "0"])
+    os.remove(CONF)
+    frame.reset_frame_caches()
+
+
 def markup_checks():
     """Blank cells join the run they fall in (render.INKLESS): what Pango
     pays for is a bold run beside a regular one, and a blank draws nothing
@@ -1590,6 +1623,7 @@ def main():
     synthetic_checks()
     unsaved_checks()
     context_size_checks()
+    same_tick_checks()
     markup_checks()
     rtk_checks()
     shell_label_checks()
@@ -1629,6 +1663,12 @@ def main():
         # app never quits: the bench hung for ten minutes in an ubuntu:24.04
         # container on 2026-09-28. Caught here, it is a FAIL and an exit.
         state["mapped"] = True
+        # Up, and at the size it opens at: a slow machine takes more than once.
+        w = state["w"]
+        state["opening"] = state.get("opening", 0) + 1
+        if ((w.get_width(), w.get_height()) != w._size_for(w.zoom or DEFAULT_CELL)
+                and state["opening"] < 10):
+            return True
         try:
             return checks()
         except Exception:
@@ -2322,8 +2362,11 @@ def main():
         # what Pango lays out, not what the arithmetic says it will.
         w._switch_view()                         # graph -> boxes
         # As high as the sessions open here make it at least: a row each, and at
-        # 150% on Windows a few of them ask for more than 202.
-        state["asked"] = (1382, max(202, w.get_size_request().height))
+        # 150% on Windows a few of them ask for more than 202. No wider than the
+        # screen: GitHub's Windows has one of 1024.
+        area = w._monitor_area()
+        state["asked"] = (min(1382, area.width if area else 1382),
+                          max(202, w.get_size_request().height))
         w._ask_size(*state["asked"])
         GLib.timeout_add(500, resized)
         return False

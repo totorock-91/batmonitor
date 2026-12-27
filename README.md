@@ -789,7 +789,9 @@ nouvelle vue.
   - `_blocks_for` a sa clé sur `_BUCKETS_GEN` ;
   - le GPU est découvert une fois (refait sur échec, ou toutes les 60 s) ;
   - un JSON n'est reparsé que si son inode, son mtime ou sa taille change
-    (`_json_by_stat`) ;
+    (`_json_by_stat`), et que ce mtime a plus d'un dixième de seconde
+    (`_settled`, 2.10.0) : deux écritures dans un même battement d'horloge
+    laissent le même. Tout cache tenu derrière un mtime suit cette règle ;
   - `box.conf` coûte un `stat` par frame ;
   - l'en-tête Claude est construit une fois par frame ;
   - `render.styled` écrit du Pango directement ;
@@ -1297,8 +1299,8 @@ facultative »).
 ## Vérifier une modification
 
 ```sh
-tests/check.sh                       # syntaxe, métadonnées KWin, installation (52), banc KWin (98), banc fenêtre (383), shellcheck
-bash tests/check_windows.sh          # sous Windows : banc fenêtre (349), compilation, banc Windows et programme (64)
+tests/check.sh                       # syntaxe, métadonnées KWin, installation (52), banc KWin (98), banc fenêtre (386), shellcheck
+bash tests/check_windows.sh          # sous Windows : banc fenêtre (352), compilation, banc Windows et programme (64)
 BENCH_OUT=<fichier> tests/check.sh   # garde les lignes du banc de fenêtre, chaque ok avec ce qu'il a lu
 ./install.sh                         # idempotent, vérifie KWin
 ```
@@ -1458,7 +1460,7 @@ coup.
 
 | version | date | ce qui a changé |
 |---|---|---|
-| **2.10.0** | 2026-12-26 | Version Windows portable (Windows 10 et 11, `batmonitor.exe`) : mêmes vues, mêmes réglages, une fenêtre libre. Banc de fenêtre joué sous Windows aussi, banc propre à Windows, CI Windows. Sous Linux, là où le bureau ne dessine pas la barre de titre (GNOME), le bas du cadre n'est plus coupé (fenêtre 381 → 383). |
+| **2.10.0** | 2026-12-26 | Version Windows portable (Windows 10 et 11, `batmonitor.exe`) : mêmes vues, mêmes réglages, une fenêtre libre. Banc de fenêtre joué sous Windows aussi, banc propre à Windows, CI Windows. Sous Linux, là où le bureau ne dessine pas la barre de titre (GNOME), le bas du cadre n'est plus coupé. Un fichier écrit deux fois dans un même battement d'horloge est relu (fenêtre 381 → 386). |
 | 2.9.9 | 2026-12-26 | Revue technique. Une erreur d'API ne met plus `<synthetic>` à la place du modèle. Une session au repos ne ramène plus Session et Week à ses vieux chiffres (status line de batmonitor). Une commande d'un seul mot (`make`) a sa ligne de shell. Un état impossible à écrire reste en mémoire au lieu de tout faire relire à chaque frame. `install.sh` va au bout quand `settings.json` est illisible, et rouvre la fenêtre. Première CI, sur Ubuntu 24.04 et 26.04, qui a trouvé deux défauts de plus, sur Ubuntu : sans police qui ait le braille, les graphes sont en blocs au lieu de déborder, et le dessin ne dépasse plus la fenêtre avec GTK 4.14. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 45 → 52, fenêtre 361 → 381). |
 | 2.9.8 | 2026-12-25 | Revue totale, avec le vrai Claude Code joué hors ligne. Une réponse copiée dans un autre transcript (conversation bifurquée) n'est plus comptée deux fois : Burn, coût et graphe étaient trop hauts (`STATE_VERSION` 13). La barre d'une session redit le pourcentage de Claude Code, rapporté depuis 2.1.336 à la fenêtre d'auto-compactage. Un agent réveillé a sa ligne aussitôt ; un agent arrêté par Claude ne reste plus `busy` dix minutes. Les shells à sous-shell sont nommés. La molette zoome d'un cran par cran. Disques aux noms inhabituels, prix des identifiants datés d'Opus 4 et Sonnet 4. Vérifié avec Claude Code 2.1.358 et KWin 6.8.4 (installation 43 → 45, fenêtre 335 → 361). |
 | 2.9.7 | 2026-12-24 | Le zoom part de ce qui est dessiné. Dans une fenêtre rétrécie à la main, `Ctrl -` agrandissait le texte et `Ctrl +` défaisait le redimensionnement ; sous une Konsole, il fallait défaire un par un les crans que la largeur avait refusés (331 → 335). |
