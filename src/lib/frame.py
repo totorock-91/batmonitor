@@ -473,7 +473,8 @@ def read_rtk_gain():
             db.close()
         if count:
             gain = (int(saved), int(through))
-    _RTK_GAIN = (key, gain)
+    settled = all(k is None or claude_usage._settled(k[1]) for k in key[1:])
+    _RTK_GAIN = (key if settled else None, gain)
     return gain
 
 
@@ -659,7 +660,8 @@ def btop_config():
             _CONFIG = _CONFIG_FILE[1]
             return _CONFIG
         _CONFIG = {}
-        _CONFIG_FILE = (key, _CONFIG)
+        _CONFIG_FILE = ((key, _CONFIG) if key is None or claude_usage._settled(key[1])
+                        else None)
         try:
             # utf-8-sig: Notepad may put a mark in front of the first name.
             with open(BTOP_CONFIG, encoding="utf-8-sig", errors="replace") as f:

@@ -61,6 +61,18 @@ def _listdir(directory, suffix):
             if not n.startswith(".") and n.endswith(suffix)]
 
 
+# How old a file's mtime has to be for what was read from it to be held. Two
+# writes in one tick of the file system's clock - 15 ms on Windows, 4 on Linux -
+# leave the same mtime, and with the same size and no new inode the second is not
+# seen until a third. A tenth of a second is past any tick: read again by the
+# next frame or the one after, then held (2.10.0, found by the CI on Windows).
+SETTLED_AFTER = 0.1
+
+
+def _settled(mtime_ns):
+    return time.time() - mtime_ns / 1e9 > SETTLED_AFTER
+
+
 # Small JSON files the window reads every frame - the quota cache, Claude
 # Code's per-session files, its credentials - parsed again only when the file
 # has changed. The key is inode, mtime and size: every writer here replaces
@@ -82,7 +94,10 @@ def _json_by_stat(path):
         data = json.load(fh)
     if len(_JSON_CACHE) > 256:           # session files come and go
         _JSON_CACHE.clear()
-    _JSON_CACHE[path] = (key, data)
+    if _settled(st.st_mtime_ns):
+        _JSON_CACHE[path] = (key, data)
+    else:
+        _JSON_CACHE.pop(path, None)
     return data
 
 
@@ -2415,10 +2430,6 @@ def _attribute(sessions, totals):
 
 
 _LATEST_SIZE = None                      # (CONTEXT_DIR's mtime_ns, size)
-# How old the directory's mtime has to be for the answer to be held: two writes
-# in one tick of the file system's clock - 15 ms on Windows, 4 on Linux - leave
-# the same one, and the second was not seen until a third (2.10.0).
-SETTLED_AFTER = 1.0
 
 
 def _latest_window_size():
@@ -2445,7 +2456,7 @@ def _latest_window_size():
     except (OSError, ValueError):
         return 0
     size = _window_size(newest[:-5])
-    _LATEST_SIZE = (stamp, size) if time.time() - stamp / 1e9 > SETTLED_AFTER else None
+    _LATEST_SIZE = (stamp, size) if _settled(stamp) else None
     return size
 
 
