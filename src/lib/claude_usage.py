@@ -2415,6 +2415,10 @@ def _attribute(sessions, totals):
 
 
 _LATEST_SIZE = None                      # (CONTEXT_DIR's mtime_ns, size)
+# How old the directory's mtime has to be for the answer to be held: two writes
+# in one tick of the file system's clock - 15 ms on Windows, 4 on Linux - leave
+# the same one, and the second was not seen until a third (2.10.0).
+SETTLED_AFTER = 1.0
 
 
 def _latest_window_size():
@@ -2441,7 +2445,7 @@ def _latest_window_size():
     except (OSError, ValueError):
         return 0
     size = _window_size(newest[:-5])
-    _LATEST_SIZE = (stamp, size)
+    _LATEST_SIZE = (stamp, size) if time.time() - stamp / 1e9 > SETTLED_AFTER else None
     return size
 
 
