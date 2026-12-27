@@ -720,7 +720,10 @@ class Window(Gtk.ApplicationWindow):
         bar = self.get_height() - self.get_child().get_height()
         if bar != self._bar:
             opening, self._bar = not self._bar, bar
-            GLib.idle_add(self._make_room, opening)
+            # Before anything else: at an idle's own priority it waits for a
+            # window with nothing to do, which on a slow machine is long after
+            # it was asked for another size - and then took that size back.
+            GLib.idle_add(self._make_room, opening, priority=GLib.PRIORITY_HIGH)
 
     def _make_room(self, opening):
         """The title bar has a height, which nothing had counted: the least size
