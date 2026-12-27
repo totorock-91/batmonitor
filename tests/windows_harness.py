@@ -335,6 +335,8 @@ def program_checks(exe):
             time.sleep(seconds)
             return (win.ticks(first.pid) - before) / seconds           # % of a core
         shown = spent()
+        win._TREE = (-1.0, {})
+        check("it starts no process to draw", win.children(first.pid), [])
         win.user32.ShowWindow(W.HWND(window()), 6)                     # MINIMIZE
         time.sleep(0.5)
         hidden = spent()

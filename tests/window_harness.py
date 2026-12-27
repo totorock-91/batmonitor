@@ -15,6 +15,7 @@ that no frame finds a figure due and spends a request on `/usage`.
     python3 tests/window_harness.py
 """
 import json
+import locale
 import time
 import os
 import shutil
@@ -64,6 +65,10 @@ if not LINUX:
 import gi                                        # noqa: E402
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango  # noqa: E402
+
+# GTK has just taken the language of whoever runs this, and with it their clock:
+# "1:15:30 PM" in English. The checks read one of twenty-four hours.
+locale.setlocale(locale.LC_TIME, "C")
 
 CONF = os.path.join(CONFIG, "batmonitor", "box.conf")
 
@@ -391,6 +396,7 @@ def context_size_checks():
         claude_usage._LATEST_SIZE = None
         check("no file, no size", claude_usage._latest_window_size(), 0)
         put("a", 200000, 60)
+        os.utime(ctx, (now - 60, now - 60))      # and nothing written since
         check("the one file's size", claude_usage._latest_window_size(), 200000)
         # Rewritten in place, which moves the file and not the directory:
         # nothing this project writes does that, and the answer in hand
@@ -404,6 +410,13 @@ def context_size_checks():
         check("held while the directory stands", claude_usage._latest_window_size(), 200000)
         put("b", 1000000, 0)
         check("a newer file, the newer size", claude_usage._latest_window_size(), 1000000)
+        # A second write before the clock has ticked: the directory's mtime is
+        # the one it had, which is what Windows gave on the CI (2.10.0).
+        moved = os.stat(ctx).st_mtime_ns
+        put("b", 1200000, -1)
+        os.utime(ctx, ns=(moved, moved))
+        check("two writes in one tick of the clock, the second seen too",
+              claude_usage._latest_window_size(), 1200000)
         os.remove(os.path.join(ctx, "b.json"))
         check("and back when it goes", claude_usage._latest_window_size(), 500000)
         # As Claude Code 2.1.358 gives them on a model of a million tokens: its
@@ -2308,7 +2321,10 @@ def main():
         # The shape the window has anchored under this konsole, for real:
         # what Pango lays out, not what the arithmetic says it will.
         w._switch_view()                         # graph -> boxes
-        w._ask_size(1382, 202)
+        # As high as the sessions open here make it at least: a row each, and at
+        # 150% on Windows a few of them ask for more than 202.
+        state["asked"] = (1382, max(202, w.get_size_request().height))
+        w._ask_size(*state["asked"])
         GLib.timeout_add(500, resized)
         return False
 
@@ -2318,7 +2334,7 @@ def main():
             # The size asked for, given time to come: a machine without a GPU
             # draws in software, and half a second was not enough (2.9.9).
             state["waited"] = state.get("waited", 0) + 1
-            if (w.get_width(), w.get_height()) != (1382, 202) and state["waited"] < 10:
+            if (w.get_width(), w.get_height()) != state["asked"] and state["waited"] < 10:
                 return True
             note("-- SetCovered over D-Bus, as the KWin script sends it --")
             if not state.get("bus"):
@@ -2328,8 +2344,16 @@ def main():
                 check("and the window covered", w._covered, True)
                 w._set_covered(False)
             w.refresh()
+            # What is on the screen, whatever the arithmetic took for it, and at
+            # whatever size the screen allowed: a title bar inside the window
+            # cut the bottom border off, every check below passing (2.10.0).
+            shown = w.get_child().get_height()
+            tall = w.label.get_layout().get_pixel_size()[1]
+            planned = w.get_height() - w._bar
+            check("the whole drawing is in what the window shows (%d in %d, title bar %d)"
+                  % (tall, shown, w._bar), abs(shown - planned) <= 1 and tall <= shown, True)
             note("-- anchored width: the grid fills it, Pango agrees --")
-            if (w.get_width(), w.get_height()) != (1382, 202):
+            if (w.get_width(), w.get_height()) != state["asked"]:
                 note("skip  the compositor kept %dx%d" % (w.get_width(), w.get_height()))
             else:
                 check("wider than the least grid", w.cols > w.min_cols, True)
@@ -2342,12 +2366,6 @@ def main():
                       room_w - lw < w.ratio * w.cell + 1, True)
                 check("no taller than the room", lh <= room_h + 1, True)
                 check("and less than a row short of it", room_h - lh < w.cell + 1, True)
-                # What is on the screen, whatever the arithmetic took for it: a
-                # title bar inside the window cut the bottom border off, every
-                # check above passing (2.10.0).
-                shown = w.get_child().get_height()
-                check("all of it in what the window shows, its margins too",
-                      abs(shown - room_h - 2 * PAD) <= 1 and lh <= shown, True)
                 lines = w.label.get_layout().get_text().split("\n")
                 check("every row the grid's width",
                       sorted({len(l) for l in lines}), [w.cols])
